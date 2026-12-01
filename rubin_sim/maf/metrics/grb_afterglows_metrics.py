@@ -39,7 +39,7 @@ class GRBAfterglowMetric(BaseLynxMetric):
         metric_value_spectrig = False
         data_slice = data_slice[0][0]  
         detected_mask = data_slice["snr"] > 5  # only using detected data points
-        if np.sum(detected_mask)>0:
+        if np.sum(detected_mask)>2:
             
             observed_points = data_slice[detected_mask]
 
@@ -84,3 +84,4 @@ class GRBAfterglowMetric(BaseLynxMetric):
     #     return metric_value["first_true_band"]
     def reduce_metric_value_spectrig(self, metric_value):
         return metric_value["metric_value_spectrig"]
+
