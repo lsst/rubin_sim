@@ -119,19 +119,19 @@ class TestLynxSampler(unittest.TestCase):
         from lightcurvelynx.math_nodes.np_random import NumpyRandomFunc
         from lightcurvelynx.models.basic_models import SinWaveModel
 
+        # Create a basic data set with everything we need to run a simulation.
+        self.data = _create_basic_opssim_data(num_points=10)
+
         # Create a basic LightCurveLynx model for simulation.
         self.model = SinWaveModel(
             brightness=2000.0,
             amplitude=200.0,
             frequency=NumpyRandomFunc("uniform", low=0.01, high=0.1),
-            t0=NumpyRandomFunc("uniform", low=0.0, high=10.0),
+            t0=np.min(self.data["observationStartMJD"]) + 2.0,
             ra=NumpyRandomFunc("normal", loc=200.5, scale=0.01),
             dec=NumpyRandomFunc("normal", loc=-50.0, scale=0.01),
             node_label="sin_wave_model",
         )
-
-        # Create a basic data set with everything we need to run a simulation.
-        self.data = _create_basic_opssim_data(num_points=10)
 
     def test_iteration_on_states(self):
         """Test iteration goes through the samples given states."""
@@ -177,6 +177,24 @@ class TestLynxSampler(unittest.TestCase):
         # the fake OpSim.
         metric = LynxObsCountMetric(from_results=False)
         assert metric.run(self.data, slice_point) == 10
+
+    def test_metric_eval_window(self):
+        """Test a metric that uses LightCurveLynx evaluation with a
+        time window in simulation (to ensure we can pass it along)."""
+        # Create a slice point with the model and a single sampled state.
+        slice_point = {
+            "sid": 0,
+            "lynx_model": self.model,
+            "lynx_params": self.model.sample_parameters(num_samples=1),
+        }
+
+        # The count should match the number of times we observe this point in
+        # the fake OpSim when the window of [t0-1.0, t0+1.0] is applied.
+        metric = LynxObsCountMetric(
+            from_results=False,
+            obs_time_window_offset=(-1.0, 1.0),
+        )
+        assert metric.run(self.data, slice_point) == 3
 
 
 @unittest.skipIf(lightcurvelynx is None, "lightcurvelynx not installed")

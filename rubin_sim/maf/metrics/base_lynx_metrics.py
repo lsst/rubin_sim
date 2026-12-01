@@ -36,6 +36,18 @@ class BaseLynxMetric(BaseMetric):
         "airmass",
     ]
 
+    # Keyword arguments for the LightCurveLynx simulation that the user
+    # can override.
+    _lynx_simulate_overridable = [
+        "obstable_save_cols",
+        "param_cols",
+        "obs_time_window_offset",
+        "rest_time_window_offset",
+        "apply_saturation",
+        "output_file_path",
+        "drop_empty_rows",
+    ]
+
     def __init__(self, *args, from_results=None, **kwargs):
         if from_results is None:
             raise ValueError("from_results must be specified as True or False.")
@@ -48,6 +60,13 @@ class BaseLynxMetric(BaseMetric):
         else:
             # All we need is the "lightcurve" column from the result data.
             kwargs["col"] = "lightcurve"
+
+        # Extract time window (and other simulation-related parameters) from
+        # kwargs if provided.
+        self.lynx_simulate_params = {}
+        for key in self._lynx_simulate_overridable:
+            if key in kwargs:
+                self.lynx_simulate_params[key] = kwargs.pop(key)
 
         # Initialize the parent class with the updated keyword arguments.
         super().__init__(*args, **kwargs)
@@ -103,6 +122,7 @@ class BaseLynxMetric(BaseMetric):
             slice_point["lynx_model"],
             maf_query_table,
             graph_state=slice_point["lynx_params"],
+            **self.lynx_simulate_params,
         )
         return lightcurve_data
 
