@@ -125,7 +125,63 @@ class BaseLynxMetric(BaseMetric):
             **self.lynx_simulate_params,
         )
         return lightcurve_data
+        
+    def get_lightcurve_and_params(self, data_slice, slice_point):
+        """
+        Get the light curve and params for the given data slice and slice point. This
+        may mean running a new LightCurveLynx simulation. The lightcurve is returned
+        in a pandas DataFrame with columns such as mjd, flux, and fluxerr.
 
+        Parameters
+        ----------
+        data_slice : `numpy.ndarray`, (N,)
+           Values passed to metric by the slicer, which the metric will
+           use to calculate metric values at each slice_point.
+        slice_point : `dict` or None
+           Dictionary of slice_point metadata passed to each metric.
+           E.g. the ra/dec of the healpix pixel.
+
+        Returns
+        -------
+        lightcurve : `Pandas DataFrame`
+            A pandas data frame with the light curve information for the
+            object.
+        params : `dict` or None
+            The params from lightcurvelynx of the associated lightcurves
+        """
+         # If we are computing metrics from the precomputed results, return the
+        # lightcurve from the data slice.
+        if self.from_results:
+            return data_slice[0][0], None
+
+        # Check that we have the model and the parameters.
+        if "lynx_model" not in slice_point or "lynx_params" not in slice_point:
+            raise ValueError("Slice point must contain 'lynx_model' and 'lynx_params'.")
+
+        # Make sure we can use the LightCurveLynx libraries.
+        try:
+            from lightcurvelynx.utils.maf_api import MAFQueryTable, execute_maf_query
+        except ImportError:
+            raise ImportError(
+                "LightCurveLynx is needed to run the LynxDetectionMetric. "
+                "It is not installed by default. Install it with "
+                "`pip install lightcurvelynx`."
+            )
+
+        # Convert the numpy table into a dictionary and use that to
+        # initialize the MAF query table.
+        data_dict = {col: data_slice[col] for col in self._simulate_cols}
+        maf_query_table = MAFQueryTable(data_dict)
+
+        # Execute the MAF query to retrieve the lightcurve data for
+        # this slice point.
+        lightcurve_data, params = execute_maf_query(
+            slice_point["lynx_model"],
+            maf_query_table,
+            graph_state=slice_point["lynx_params"],
+            **self.lynx_simulate_params,
+        )
+        return lightcurve_data, params
 
 class LynxObsCountMetric(BaseLynxMetric):
     """

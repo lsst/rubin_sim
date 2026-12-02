@@ -1,8 +1,19 @@
-__all__ = ("GRBAfterglowMetric")
+__all__ = ("GRBAfterglowMetric",)
 
 import numpy as np
 from rubin_sim.maf.metrics.base_lynx_metrics import BaseLynxMetric
 from lightcurvelynx.utils.post_process_results import lightcurve_compute_snr
+from nested_pandas import NestedFrame
+from datetime import datetime
+import os
+import pandas as pd
+import glob
+
+# Column dtypes of the light curve, used to build an empty nested entry
+# for objects with no observations.
+_LC_DTYPES = {"mjd": float, "filter": object, "flux": float, "fluxerr": float,
+              "flux_perfect": float, "survey_idx": int, "obs_idx": int,
+              "is_saturated": bool}
 
 
 class GRBAfterglowMetric(BaseLynxMetric):
@@ -12,11 +23,62 @@ class GRBAfterglowMetric(BaseLynxMetric):
     within 12 hours AND two observations in THE SAME filters showing magnitude change.
     As an additional metric, events are flagged as spectroscopically triggerable
     if they reach at least mag 21 in any filter.
+
+    Optionally, can save parameters and light curves to file
+    so that we can analyze their effect on metric results.
     """
 
-    def __init__(self, *args, **kwargs):
+    def __init__(self, *args, save_params=False, save_dir=None, **kwargs):
+        if save_params and save_dir is None:
+            raise ValueError("save_dir must be given when save_params=True.")
+        self.save_params = save_params
+        self.save_dir = save_dir
+        if self.save_params:
+            stamp = datetime.now().strftime("%Y%m%d_%H%M%S")
+            self.parts_dir = os.path.join(self.save_dir,f"run_{stamp}")
+            os.makedirs(self.parts_dir, exist_ok=True)
         super().__init__(*args, **kwargs)
         self.metric_dtype = object
+
+
+    @staticmethod
+    def _to_scalar(v):
+        arr = np.asarray(v)
+        return arr.item() if arr.size == 1 else arr.tolist()
+
+    def _write_part(self, slice_point, lc, params, recognize, spectrig):
+        sid = int(slice_point["sid"])
+        row = {
+            "sid": [sid],
+            "ra": [float(slice_point["ra"])],
+            "dec": [float(slice_point["dec"])],
+            "nobs": [0 if lc is None else len(lc)],
+            "recognize": [bool(recognize)],
+            "spectrig": [bool(spectrig)],
+        }
+        if params is not None:
+            for k, v in dict(params).items():
+                row[f"param_{str(k).replace('.', '_')}"] = [self._to_scalar(v)]
+        nf = NestedFrame(row, index=[sid])
+
+        if lc is not None and len(lc) > 0:
+            flat = pd.DataFrame(lc).copy()
+            flat.index = [sid] * len(flat)
+        else:
+            flat = pd.DataFrame({c: pd.Series(dtype=t) for c, t in _LC_DTYPES.items()})
+        nf = nf.join_nested(flat, "lightcurve")
+        nf.to_parquet(os.path.join(self.parts_dir,f"part_{sid:07d}.parquet"))
+
+    def combine_results(self, filename="results.parquet"):
+        from nested_pandas import read_parquet
+        from lightcurvelynx.utils.post_process_results import concat_results
+
+        paths = sorted(glob.glob(os.path.join(self.parts_dir, "part_*.parquet")))
+        if not paths:
+            raise RuntimeError(f"No part files found in {self.parts_dir}.")
+        results = concat_results([read_parquet(p) for p in paths])
+        results.to_parquet(os.path.join(self.save_dir, filename))
+        return results
 
     def run(self, data_slice, slice_point):
         """
@@ -38,16 +100,18 @@ class GRBAfterglowMetric(BaseLynxMetric):
         """
         metric_value_recognize = False
         metric_value_spectrig = False
-        lc = self.get_lightcurve(data_slice, slice_point)
+        params = None
+        if self.save_params:
+            lc, params = self.get_lightcurve_and_params(data_slice, slice_point)
+        else:
+            lc = self.get_lightcurve(data_slice, slice_point)
         if lc is not None:
             flux = lc["flux"].to_numpy()
             fluxerr = lc["fluxerr"].to_numpy()
             valid_mask = (flux > 0) & (fluxerr > 0)
             lc_valid = lc.copy()[valid_mask]
             lc_snr = lightcurve_compute_snr(flux[valid_mask],fluxerr[valid_mask])
-            print(lc_snr)
             lc_valid["snr"] = lc_snr
-            print(lc_valid)
             detected_mask = lc_valid["snr"] > 5  # only using detected data points
             if np.sum(detected_mask)>2:
                 
@@ -76,6 +140,8 @@ class GRBAfterglowMetric(BaseLynxMetric):
                             if np.any(observed_points["flux"]> 14454): #21 mags
                                     metric_value_spectrig = True
                             break
+        if self.save_params:
+            self._write_part(slice_point, lc, params, metric_value_recognize, metric_value_spectrig)
 
         return {"metric_value_recognize": metric_value_recognize, "metric_value_spectrig": metric_value_spectrig}
 
