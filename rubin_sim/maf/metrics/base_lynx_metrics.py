@@ -125,7 +125,7 @@ class BaseLynxMetric(BaseMetric):
             **self.lynx_simulate_params,
         )
         return lightcurve_data
-        
+
     def get_lightcurve_and_params(self, data_slice, slice_point):
         """
         Get the light curve and params for the given data slice and slice point. This
@@ -149,7 +149,7 @@ class BaseLynxMetric(BaseMetric):
         params : `dict` or None
             The params from lightcurvelynx of the associated lightcurves
         """
-         # If we are computing metrics from the precomputed results, return the
+        # If we are computing metrics from the precomputed results, return the
         # lightcurve from the data slice.
         if self.from_results:
             return data_slice[0][0], None
@@ -182,6 +182,7 @@ class BaseLynxMetric(BaseMetric):
             **self.lynx_simulate_params,
         )
         return lightcurve_data, params
+
 
 class LynxObsCountMetric(BaseLynxMetric):
     """
