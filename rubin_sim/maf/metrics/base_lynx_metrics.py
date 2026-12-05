@@ -126,6 +126,9 @@ class BaseLynxMetric(BaseMetric):
         )
         return lightcurve_data
 
+    def get_lynx_params(self, data_slice, slice_point):
+        return slice_point.get("lynx_params", None)
+
 
 class LynxObsCountMetric(BaseLynxMetric):
     """
