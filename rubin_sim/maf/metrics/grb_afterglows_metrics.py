@@ -49,52 +49,6 @@ class GRBAfterglowMetric(BaseLynxMetric):
         super().__init__(*args, **kwargs)
         self.metric_dtype = object
 
-    @staticmethod
-    def _to_scalar(v):
-        arr = np.asarray(v)
-        return arr.item() if arr.size == 1 else arr.tolist()
-
-    def _write_part(self, slice_point, lc, params, recognize, spectrig):
-        sid = int(slice_point["sid"])
-        row = {
-            "sid": [sid],
-            "ra": [float(slice_point["ra"])],
-            "dec": [float(slice_point["dec"])],
-            "nobs": [0 if lc is None else len(lc)],
-            "recognize": [bool(recognize)],
-            "spectrig": [bool(spectrig)],
-        }
-        skip = (
-            "NumpyRandomFunc",
-            "ra_dec_sampler_ra",
-            "ra_dec_sampler_dec",
-            "param_ra_dec_sampler_selected_table_index",
-        )
-        for k, v in dict(params).items():
-            if any(s in str(k) for s in skip):
-                continue
-            row[f"param_{str(k).replace('.', '_')}"] = [self._to_scalar(v)]
-        nf = NestedFrame(row, index=[sid])
-
-        if lc is not None and len(lc) > 0:
-            flat = pd.DataFrame(lc).copy()
-            flat.index = [sid] * len(flat)
-        else:
-            flat = pd.DataFrame({c: pd.Series(dtype=t) for c, t in _LC_DTYPES.items()})
-        nf = nf.join_nested(flat, "lightcurve")
-        nf.to_parquet(os.path.join(self.parts_dir, f"part_{sid:07d}.parquet"))
-
-    def combine_results(self, filename="results.parquet"):
-        from lightcurvelynx.utils.post_process_results import concat_results
-        from nested_pandas import read_parquet
-
-        paths = sorted(glob.glob(os.path.join(self.parts_dir, "part_*.parquet")))
-        if not paths:
-            raise RuntimeError(f"No part files found in {self.parts_dir}.")
-        results = concat_results([read_parquet(p) for p in paths])
-        results.to_parquet(os.path.join(self.save_dir, filename))
-        return results
-
     def run(self, data_slice, slice_point):
         """
         Calculate metric values.
