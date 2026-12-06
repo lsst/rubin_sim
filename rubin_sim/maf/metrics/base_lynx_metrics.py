@@ -4,6 +4,22 @@
 
 from .base_metric import BaseMetric
 
+import glob
+import os
+from datetime import datetime
+
+# Column dtypes of the light curve, used to build an empty nested entry
+# for objects with no observations.
+_LC_DTYPES = {
+    "mjd": float,
+    "filter": object,
+    "flux": float,
+    "fluxerr": float,
+    "flux_perfect": float,
+    "survey_idx": int,
+    "obs_idx": int,
+    "is_saturated": bool,
+}
 
 class BaseLynxMetric(BaseMetric):
     """
@@ -49,10 +65,22 @@ class BaseLynxMetric(BaseMetric):
         "drop_empty_rows",
     ]
 
-    def __init__(self, *args, from_results=None, **kwargs):
+    def __init__(self, *args, from_results=None, save_params=False, save_dir=None, **kwargs):
         if from_results is None:
             raise ValueError("from_results must be specified as True or False.")
         self.from_results = from_results
+
+        if save_params and save_dir is None:
+            raise ValueError("save_dir must be given when save_params=True.")
+        if save_params and from_results:
+            raise ValueError("save_params=True requires from_results=False.")
+        self.save_params = save_params
+        self.save_dir = save_dir
+        self.parts_dir = None
+        if self.save_params:
+            stamp = datetime.now().strftime("%Y%m%d_%H%M%S")
+            self.parts_dir = os.path.join(self.save_dir, f"run_{stamp}")
+            os.makedirs(self.parts_dir, exist_ok=True)
 
         if not self.from_results:
             # Update the columns that we need to fetch from the Opsim database

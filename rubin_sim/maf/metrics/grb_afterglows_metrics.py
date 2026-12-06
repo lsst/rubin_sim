@@ -1,28 +1,11 @@
 __all__ = ("GRBAfterglowMetric",)
 
-import glob
-import os
-from datetime import datetime
-
 import numpy as np
 import pandas as pd
 from lightcurvelynx.utils.post_process_results import lightcurve_compute_snr
 from nested_pandas import NestedFrame
 
 from rubin_sim.maf.metrics.base_lynx_metrics import BaseLynxMetric
-
-# Column dtypes of the light curve, used to build an empty nested entry
-# for objects with no observations.
-_LC_DTYPES = {
-    "mjd": float,
-    "filter": object,
-    "flux": float,
-    "fluxerr": float,
-    "flux_perfect": float,
-    "survey_idx": int,
-    "obs_idx": int,
-    "is_saturated": bool,
-}
 
 
 class GRBAfterglowMetric(BaseLynxMetric):
@@ -37,21 +20,14 @@ class GRBAfterglowMetric(BaseLynxMetric):
     so that we can analyze their effect on metric results.
     """
 
-    def __init__(self, *args, save_params=False, save_dir=None, **kwargs):
-        if save_params and save_dir is None:
-            raise ValueError("save_dir must be given when save_params=True.")
-        self.save_params = save_params
-        self.save_dir = save_dir
-        if self.save_params:
-            stamp = datetime.now().strftime("%Y%m%d_%H%M%S")
-            self.parts_dir = os.path.join(self.save_dir, f"run_{stamp}")
-            os.makedirs(self.parts_dir, exist_ok=True)
+    def __init__(self, *args, **kwargs):
+
         super().__init__(*args, **kwargs)
         self.metric_dtype = object
 
     def run(self, data_slice, slice_point):
         """
-        Calculate metric values.
+        Caglobulate metric values.
 
         Parameters
         ----------
@@ -112,7 +88,9 @@ class GRBAfterglowMetric(BaseLynxMetric):
                                 metric_value_spectrig = True
                             break
         if self.save_params:
-            self._write_part(slice_point, lc, params, metric_value_recognize, metric_value_spectrig)
+            self._write_part(slice_point, lc, params,
+                 {"recognize": metric_value_recognize,
+                  "spectrig": metric_value_spectrig})
 
         return {
             "metric_value_recognize": metric_value_recognize,
