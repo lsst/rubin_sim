@@ -4,6 +4,7 @@
 
 from .base_metric import BaseMetric
 
+import numpy as np
 import glob
 import os
 from datetime import datetime
@@ -20,6 +21,7 @@ _LC_DTYPES = {
     "obs_idx": int,
     "is_saturated": bool,
 }
+
 
 class BaseLynxMetric(BaseMetric):
     """
@@ -51,7 +53,6 @@ class BaseLynxMetric(BaseMetric):
         "observationStartMJD",
         "airmass",
     ]
-    
 
     # Keyword arguments for the LightCurveLynx simulation that the user
     # can override.
@@ -121,7 +122,7 @@ class BaseLynxMetric(BaseMetric):
             A pandas data frame with the light curve information for the
             object.
         """
-        # If twe are computing metrics from the precomputed results, return the
+        # If we are computing metrics from the precomputed results, return the
         # lightcurve from the data slice.
         if self.from_results:
             return data_slice[0][0]
@@ -163,22 +164,36 @@ class BaseLynxMetric(BaseMetric):
         arr = np.asarray(v)
         return arr.item() if arr.size == 1 else arr.tolist()
 
-    def _write_part(self, lc, params,outcomes):
+    def _write_part(self, slice_point, lc, params, outcomes):
         """
         Helper function to write simulated objects to files.
         Later, parquet files can be combined with combine_results
-        
+
         Parameters
         ----------
+        slice_point : `dict` or None
+           Dictionary of slice_point metadata passed to each metric.
+           E.g. the ra/dec of the healpix pixel.
         lc : ``Pandas DataFrame`
             A pandas data frame with the light curve information for the
-            object. Result of self.get_lightcurve
-        params : 
-        outcomes : metric results
-            
+            object. Result of self.get_lightcurve.
+            None if the object had no observations; it is still saved
+            (with nobs = 0) so that it counts in the efficiency denominator.
+        params : `dict`-like or None
+            The sampled model parameters for this object, as returned by
+            `get_lynx_params`. Each entry is saved as a
+            "param_<name>" column, with "." in names replaced by "_".
+            Parameters matching `_save_skip_patterns` are left out. If
+            None, no parameter columns are written.
+        outcomes : `dict`
+            The metric results for this object, as {column_name: value}.
+            Each entry is saved as its own column. Values must be scalars
+            (or convertible by `_to_scalar`)
+
         Returns
         -------
-        Nothing, just saves files
+        None
+            Writes `part_<sid>.parquet` into `self.parts_dir`.
         """
         import pandas as pd
         from nested_pandas import NestedFrame
@@ -213,8 +228,33 @@ class BaseLynxMetric(BaseMetric):
         nf.to_parquet(os.path.join(self.parts_dir, f"part_{sid:07d}.parquet"))
 
     def combine_results(self, filename="results.parquet"):
+        """
+        Combine all part files from this run into a single NestedFrame
+        and save it to `save_dir`.
+
+        Parameters
+        ----------
+        filename : `str`, optional
+            Name of the combined parquet file, written to `self.save_dir`
+            (not the run subfolder). Defaults to "results.parquet". An
+            existing file with the same name is overwritten.
+
+        Returns
+        -------
+        results : `nested_pandas.NestedFrame`
+            NestedFrame with one row per slice point, with the scalar columns
+            (sid, ra, dec, nobs, the metric outcomes, and the param_* columns)
+            and a nested "lightcurve" column.
+
+        Raises
+        ------
+        RuntimeError
+            If `save_params` was not enabled, or if no part files are found
+            in `self.parts_dir`.
+        """
         from lightcurvelynx.utils.post_process_results import concat_results
         from nested_pandas import read_parquet
+
         if self.parts_dir is None:
             raise RuntimeError("combine_results requires save_params=True.")
 
@@ -224,58 +264,7 @@ class BaseLynxMetric(BaseMetric):
         results = concat_results([read_parquet(p) for p in paths])
         results.to_parquet(os.path.join(self.save_dir, filename))
         return results
-        
-    @staticmethod
-    def _to_scalar(v):
-        arr = np.asarray(v)
-        return arr.item() if arr.size == 1 else arr.tolist()
 
-    def _write_part(self, slice_point, lc, params, **metricnames):
-        """
-        Helper function to write simulated objects to files.
-        Later, use combine_results to make it one parquet file.
-
-        Params
-        """
-        sid = int(slice_point["sid"])
-        row = {
-            "sid": [sid],
-            "ra": [float(slice_point["ra"])],
-            "dec": [float(slice_point["dec"])],
-            "nobs": [0 if lc is None else len(lc)],
-            "recognize": [bool(recognize)],
-            "spectrig": [bool(spectrig)],
-        }
-        skip = ( #unnecessary to save (duplicates)
-            "NumpyRandomFunc",
-            "ra_dec_sampler_ra",
-            "ra_dec_sampler_dec",
-            "param_ra_dec_sampler_selected_table_index",
-        )
-        for k, v in dict(params).items():
-            if any(s in str(k) for s in skip):
-                continue
-            row[f"param_{str(k).replace('.', '_')}"] = [self._to_scalar(v)]
-        nf = NestedFrame(row, index=[sid])
-
-        if lc is not None and len(lc) > 0:
-            flat = pd.DataFrame(lc).copy()
-            flat.index = [sid] * len(flat)
-        else:
-            flat = pd.DataFrame({c: pd.Series(dtype=t) for c, t in _LC_DTYPES.items()})
-        nf = nf.join_nested(flat, "lightcurve")
-        nf.to_parquet(os.path.join(self.parts_dir, f"part_{sid:07d}.parquet"))
-
-    def combine_results(self, filename="results.parquet"):
-        from lightcurvelynx.utils.post_process_results import concat_results
-        from nested_pandas import read_parquet
-
-        paths = sorted(glob.glob(os.path.join(self.parts_dir, "part_*.parquet")))
-        if not paths:
-            raise RuntimeError(f"No part files found in {self.parts_dir}.")
-        results = concat_results([read_parquet(p) for p in paths])
-        results.to_parquet(os.path.join(self.save_dir, filename))
-        return results
 
 class LynxObsCountMetric(BaseLynxMetric):
     """

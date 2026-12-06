@@ -1,9 +1,7 @@
 __all__ = ("GRBAfterglowMetric",)
 
 import numpy as np
-import pandas as pd
 from lightcurvelynx.utils.post_process_results import lightcurve_compute_snr
-from nested_pandas import NestedFrame
 
 from rubin_sim.maf.metrics.base_lynx_metrics import BaseLynxMetric
 
@@ -88,9 +86,12 @@ class GRBAfterglowMetric(BaseLynxMetric):
                                 metric_value_spectrig = True
                             break
         if self.save_params:
-            self._write_part(slice_point, lc, params,
-                 {"recognize": metric_value_recognize,
-                  "spectrig": metric_value_spectrig})
+            self._write_part(
+                slice_point,
+                lc,
+                params,
+                {"recognize": metric_value_recognize, "spectrig": metric_value_spectrig},
+            )
 
         return {
             "metric_value_recognize": metric_value_recognize,
