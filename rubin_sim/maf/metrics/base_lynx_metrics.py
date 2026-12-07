@@ -2,12 +2,13 @@
 # take a precomputed light curve (saved in the slicepoint) or compute it
 # dynamically using LightCurveLynx.
 
-from .base_metric import BaseMetric
-
-import numpy as np
 import glob
 import os
 from datetime import datetime
+
+import numpy as np
+
+from .base_metric import BaseMetric
 
 # Column dtypes of the light curve, used to build an empty nested entry
 # for objects with no observations.
