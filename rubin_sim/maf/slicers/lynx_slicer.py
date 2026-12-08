@@ -90,6 +90,12 @@ class LynxSamplerSlicer(UserPointsSlicer):
         else:
             raise ValueError("samples must be an int or a GraphState instance.")
 
+        # Add metadata for the original sample ID. This will provide an
+        # identifier for each sample that can be used to track it through
+        # the simulation and analysis pipeline.
+        if "_metadata.org_id" not in samples:
+            samples.set("_metadata", "org_id", np.arange(num_samples))
+
         # Extract the RA and Dec coordinates from the model for each sample
         # and use them to set up the UserPointsSlicer.
         ra = np.atleast_1d(model.get_param(samples, "ra"))
