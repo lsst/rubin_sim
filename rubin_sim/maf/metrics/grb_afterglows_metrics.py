@@ -8,7 +8,7 @@ from rubin_sim.maf.metrics.base_lynx_metrics import BaseLynxMetric
 
 class GRBAfterglowMetric(BaseLynxMetric):
     """
-    Currently set up to use the dynamic Lynx slicer!
+    Can use the dynamic Lynx slicer! (The static slicer also works)
     To recognize a GRB afterglow: Requires 2 observations in different filters
     within 12 hours AND two observations in THE SAME filters showing magnitude
     change. As an additional metric, events are flagged as spectroscopically
@@ -25,7 +25,7 @@ class GRBAfterglowMetric(BaseLynxMetric):
 
     def run(self, data_slice, slice_point):
         """
-        Caglobulate metric values.
+        Calculate metric values.
 
         Parameters
         ----------

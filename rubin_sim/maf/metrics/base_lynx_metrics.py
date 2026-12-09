@@ -175,7 +175,7 @@ class BaseLynxMetric(BaseMetric):
         slice_point : `dict` or None
            Dictionary of slice_point metadata passed to each metric.
            E.g. the ra/dec of the healpix pixel.
-        lc : ``Pandas DataFrame`
+        lc : `Pandas DataFrame`
             A pandas data frame with the light curve information for the
             object. Result of self.get_lightcurve.
             None if the object had no observations; it is still saved
@@ -210,11 +210,12 @@ class BaseLynxMetric(BaseMetric):
             row[name] = [self._to_scalar(value)]
         skip = (
             "NumpyRandomFunc",
+            "BasicMathNode",
             "ra_dec_sampler_ra",
             "ra_dec_sampler_dec",
             "param_ra_dec_sampler_selected_table_index",
         )
-        for k, v in dict(params).items():
+        for k, v in params.to_dict().items():
             if any(s in str(k) for s in skip):
                 continue
             row[f"param_{str(k).replace('.', '_')}"] = [self._to_scalar(v)]
@@ -235,10 +236,11 @@ class BaseLynxMetric(BaseMetric):
 
         Parameters
         ----------
-        filename : `str`, optional
+        filename : `str` or `None`, optional
             Name of the combined parquet file, written to `self.save_dir`
             (not the run subfolder). Defaults to "results.parquet". An
             existing file with the same name is overwritten.
+            If `None`, file is not written to disk.
 
         Returns
         -------
@@ -263,7 +265,8 @@ class BaseLynxMetric(BaseMetric):
         if not paths:
             raise RuntimeError(f"No part files found in {self.parts_dir}.")
         results = concat_results([read_parquet(p) for p in paths])
-        results.to_parquet(os.path.join(self.save_dir, filename))
+        if filename is not None:
+            results.to_parquet(os.path.join(self.save_dir, filename))
         return results
 
 

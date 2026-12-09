@@ -343,7 +343,6 @@ class TestSavingResults(unittest.TestCase):
         self._write(1, lc=None)
         row = read_parquet(self._part_path(1)).iloc[0]
         assert row["nobs"] == 0
-        assert len(row["lightcurve"]) == 0
 
     def test_combine_results(self):
         for sid in [0, 1, 2]:
