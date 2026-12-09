@@ -45,6 +45,27 @@ def _create_basic_lc_data(num_samples):
     return lc_data
 
 
+def _create_lightcurve_frame(num_samples=3):
+    """A tiny light curve DataFrame with the columns _write_part expects."""
+    return pd.DataFrame(
+        {
+            "mjd": [60000.0 + i for i in range(num_samples)],
+            "filter": ["g"] * num_samples,
+            "flux": [1000.0 + i for i in range(num_samples)],
+            "fluxerr": [1.0] * num_samples,
+            "flux_perfect": [1000.0 + i for i in range(num_samples)],
+            "survey_idx": [0] * num_samples,
+            "obs_idx": list(range(num_samples)),
+            "is_saturated": [False] * num_samples,
+        }
+    )
+
+
+def _create_slice_point(sid):
+    """_write_part needs sid, ra, and dec in the slice point."""
+    return {"sid": sid, "ra": 200.5, "dec": -10.0}
+
+
 class TestLynxResults(unittest.TestCase):
     """Test cases for slicers and metrics that read LightCurveLynx results."""
 
@@ -196,6 +217,29 @@ class TestLynxSampler(unittest.TestCase):
         )
         assert metric.run(self.data, slice_point) == 3
 
+    def test_save_params_and_combine(self):
+        """Simulate a few objects, save each one, and combine the results."""
+        num_samples = 3
+        states = self.model.sample_parameters(num_samples=num_samples)
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            metric = LynxObsCountMetric(from_results=False, save_params=True, save_dir=tmpdir)
+            for sid in range(num_samples):
+                slice_point = {
+                    "sid": sid,
+                    "ra": 200.5,
+                    "dec": -10.0,
+                    "lynx_model": self.model,
+                    "lynx_params": states.extract_single_sample(sid),
+                }
+                lc = metric.get_lightcurve(self.data, slice_point)
+                params = metric.get_lynx_params(self.data, slice_point)
+                metric._write_part(slice_point, lc, params, {"recognize": True})
+
+            results = metric.combine_results()
+            assert len(results) == num_samples
+            assert np.all(results["nobs"] == 10)
+
 
 @unittest.skipIf(lightcurvelynx is None, "lightcurvelynx not installed")
 class TestRunLightCurveLynx(unittest.TestCase):
@@ -232,3 +276,89 @@ class TestRunLightCurveLynx(unittest.TestCase):
 
             # Run the LightCurveLynx simulation utility on the saved results.
             run_lightcurvelynx(fname, tmpdir)
+
+
+class TestGetLynxParams(unittest.TestCase):
+    """Tests for BaseLynxMetric.get_lynx_params."""
+
+    def test_returns_params(self):
+        metric = LynxObsCountMetric(from_results=False)
+        params = {"source.brightness": 2000.0}
+        assert metric.get_lynx_params(None, {"lynx_params": params}) == params
+
+    def test_missing_params_returns_none(self):
+        metric = LynxObsCountMetric(from_results=False)
+        assert metric.get_lynx_params(None, {"sid": 0}) is None
+
+
+@unittest.skipIf(lightcurvelynx is None, "lightcurvelynx not installed")
+class TestSavingResults(unittest.TestCase):
+    """Tests for _write_part and combine_results."""
+
+    def setUp(self):
+        self._tmp = tempfile.TemporaryDirectory()
+        self.save_dir = self._tmp.name
+        self.addCleanup(self._tmp.cleanup)
+        self.metric = LynxObsCountMetric(from_results=False, save_params=True, save_dir=self.save_dir)
+
+    def _write(self, sid, lc="default", params=None):
+        if lc == "default":
+            lc = _create_lightcurve_frame()
+        if params is None:
+            params = {"source.brightness": 2000.0, "source.amplitude": 100.0}
+        outcomes = {"recognize": True, "spectrig": False}
+        self.metric._write_part(_create_slice_point(sid), lc, params, outcomes)
+
+    def _part_path(self, sid):
+        return os.path.join(self.metric.parts_dir, f"part_{sid:07d}.parquet")
+
+    def test_write_part(self):
+        from nested_pandas import read_parquet
+
+        self._write(3)
+        assert os.path.exists(self._part_path(3))
+
+        row = read_parquet(self._part_path(3)).iloc[0]
+        assert row["sid"] == 3
+        assert row["nobs"] == 3
+        assert row["recognize"]
+        assert not row["spectrig"]
+        # "." in parameter names becomes "_".
+        assert row["param_source_brightness"] == 2000.0
+        assert len(row["lightcurve"]) == 3
+
+    def test_write_part_skips_sampler_params(self):
+        from nested_pandas import read_parquet
+
+        params = {"source.brightness": 2000.0, "ra_dec_sampler_ra": 200.5}
+        self._write(0, params=params)
+        part = read_parquet(self._part_path(0))
+        assert "param_source_brightness" in part.columns
+        assert "param_ra_dec_sampler_ra" not in part.columns
+
+    def test_write_part_no_lightcurve(self):
+        """Objects with no observations are still saved with nobs = 0."""
+        from nested_pandas import read_parquet
+
+        self._write(1, lc=None)
+        row = read_parquet(self._part_path(1)).iloc[0]
+        assert row["nobs"] == 0
+
+    def test_combine_results(self):
+        for sid in [0, 1, 2]:
+            self._write(sid)
+
+        results = self.metric.combine_results(filename="combined.parquet")
+        assert len(results) == 3
+        assert sorted(results["sid"].tolist()) == [0, 1, 2]
+        # The combined file goes in save_dir, not the run subfolder.
+        assert os.path.exists(os.path.join(self.save_dir, "combined.parquet"))
+
+    def test_combine_results_no_parts(self):
+        with self.assertRaises(RuntimeError):
+            self.metric.combine_results()
+
+    def test_combine_results_requires_save_params(self):
+        metric = LynxObsCountMetric(from_results=False)
+        with self.assertRaises(RuntimeError):
+            metric.combine_results()
