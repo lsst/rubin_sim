@@ -13,6 +13,10 @@ jobs:
   build_sphinx_docs:
     name: Build and upload documentation
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      id-token: write
+      pull-requests: write
     steps:
       - uses: actions/checkout@v7
       - uses: conda-incubator/setup-miniconda@v4
@@ -68,10 +72,11 @@ jobs:
           cd docs
           make html
 
-      - name: upload documentation
-        uses: lsst-sqre/ltd-upload@v1
+      - name: Upload to Docverse
+        uses: lsst-sqre/docverse-upload@v2
         with:
+          org: rubin
           project: "rubin-sim"
           dir: "docs/_build/html"
-          username: ${{ secrets.ltd_username }}
-          password: ${{ secrets.ltd_password }}
+          github-token: ${{ github.token }}
+          comment-on-pr: "true"
