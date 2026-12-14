@@ -160,31 +160,6 @@ class BaseLynxMetric(BaseMetric):
     def get_lynx_params(self, data_slice, slice_point):
         return slice_point.get("lynx_params", None)
 
-    def get_peak_info(self, slice_point, band_wavelengths=None, **kwargs):
-        """Per-band peak time/flux for this object,
-        computed once and cached on the slice_point.
-
-        Returns {band: {"t_peak_days", "flux_nJy", "at_edge"}}.
-        """
-        if "lynx_peaks" in slice_point:
-            return slice_point["lynx_peaks"]
-        model = slice_point["lynx_model"]
-        if not hasattr(model, "peak_fluxes"):
-            raise TypeError(f"{type(model).__name__} has no peak_fluxes method.")
-        peaks = model.peak_fluxes(slice_point["lynx_params"], band_wavelengths=band_wavelengths, **kwargs)
-        slice_point["lynx_peaks"] = peaks
-        return peaks
-
-    @staticmethod
-    def flatten_peaks(peaks):
-        """Flatten get_peak_info output into scalar columns for _write_part."""
-        out = {}
-        for band, d in peaks.items():
-            out[f"peak_flux_{band}"] = d["flux_nJy"]
-            out[f"peak_t_{band}"] = d["t_peak_days"]
-            out[f"peak_at_edge_{band}"] = d["at_edge"]
-        return out
-
     @staticmethod
     def _to_scalar(v):
         arr = np.asarray(v)

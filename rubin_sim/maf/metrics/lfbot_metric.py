@@ -26,15 +26,15 @@ class LFBOTMetrics(BaseLynxMetric):
         super().__init__(*args, **kwargs)
         self.metric_dtype = object
 
-    def get_rise_cutoff(self, data_slice, slice_point, band_wavelengths=None):
+    def get_rise_cutoff(self, data_slice, slice_point, band_wavelengths={"g": 4827.0}):
         """
         MJD of the peak (rise cutoff),
         from saved results or computed from the model.
         """
         if self.from_results:
             return float(data_slice[0]["t_peak_mjd"])
-        peaks = self.get_peak_info(slice_point, band_wavelengths=band_wavelengths or {"g": 4827.0})
         model, state = slice_point["lynx_model"], slice_point["lynx_params"]
+        peaks = model.peak_fluxes(slice_point["lynx_params"], band_wavelengths=band_wavelengths)
         t0 = model.get_local_params(state)["t0"]
         return t0 + peaks["g"]["t_peak_days"]
 
