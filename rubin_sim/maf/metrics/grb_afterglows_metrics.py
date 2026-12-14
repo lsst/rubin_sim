@@ -71,7 +71,9 @@ class GRBAfterglowMetric(BaseLynxMetric):
 
                         if len(observations_in_filter) < 2:  # want two+ in same filter
                             continue
-
+                        # compare the difference in flux to the error
+                        # in quadrature
+                        # and require >3 sigma difference to be recognized
                         diff = (
                             observations_in_filter["flux"].to_numpy()[:, None]
                             - observations_in_filter["flux"].to_numpy()[None, :]
