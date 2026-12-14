@@ -59,7 +59,8 @@ class MDwarfCountMetric(BaseLynxMetric):
                 continue
             flux = observations_in_filter[pre_flare_mask]["flux"].to_numpy()
             fluxerr = observations_in_filter[pre_flare_mask]["fluxerr"].to_numpy()
-            pre_flare_mean = flux.mean()
+            weights = 1 / (fluxerr**2)  # for weighted average
+            pre_flare_mean = np.average(flux, weights=weights)
             pre_flare_std = np.sqrt(np.sum(fluxerr**2)) / len(flux)
             flux_diff = observations_in_filter[potential_flare_mask.values]["flux"] - pre_flare_mean
             error_combo = np.sqrt(
