@@ -90,7 +90,7 @@ class BaseLynxMetric(BaseMetric):
             kwargs["col"] = list(set(kwargs.get("col", []) + self._simulate_cols))
         else:
             # All we need are these columns from the result data.
-            kwargs["col"] = ["lightcurve", "t_peak_mjd"]
+            kwargs["col"] = ["lightcurve"]
 
         # Extract time window (and other simulation-related parameters) from
         # kwargs if provided.
@@ -294,18 +294,6 @@ class BaseLynxMetric(BaseMetric):
         if filename is not None:
             results.to_parquet(os.path.join(self.save_dir, filename))
         return results
-
-    def get_rise_cutoff(self, data_slice, slice_point, band_wavelengths=None):
-        """
-        MJD of the peak (rise cutoff),
-        from saved results or computed from the model.
-        """
-        if self.from_results:
-            return float(data_slice[0]["t_peak_mjd"])
-        peaks = self.get_peak_info(slice_point, band_wavelengths=band_wavelengths or {"g": 4827.0})
-        model, state = slice_point["lynx_model"], slice_point["lynx_params"]
-        t0 = model.get_local_params(state)["t0"]
-        return t0 + peaks["g"]["t_peak_days"]
 
 
 class LynxObsCountMetric(BaseLynxMetric):
