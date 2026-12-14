@@ -89,8 +89,8 @@ class BaseLynxMetric(BaseMetric):
             # to ensure we have all the necessary columns for the simulation.
             kwargs["col"] = list(set(kwargs.get("col", []) + self._simulate_cols))
         else:
-            # All we need is the "lightcurve" column from the result data.
-            kwargs["col"] = "lightcurve"
+            # All we need are these columns from the result data.
+            kwargs["col"] = ["lightcurve", "t_peak_mjd"]
 
         # Extract time window (and other simulation-related parameters) from
         # kwargs if provided.
@@ -160,6 +160,31 @@ class BaseLynxMetric(BaseMetric):
     def get_lynx_params(self, data_slice, slice_point):
         return slice_point.get("lynx_params", None)
 
+    def get_peak_info(self, slice_point, band_wavelengths=None, **kwargs):
+        """Per-band peak time/flux for this object,
+        computed once and cached on the slice_point.
+
+        Returns {band: {"t_peak_days", "flux_nJy", "at_edge"}}.
+        """
+        if "lynx_peaks" in slice_point:
+            return slice_point["lynx_peaks"]
+        model = slice_point["lynx_model"]
+        if not hasattr(model, "peak_fluxes"):
+            raise TypeError(f"{type(model).__name__} has no peak_fluxes method.")
+        peaks = model.peak_fluxes(slice_point["lynx_params"], band_wavelengths=band_wavelengths, **kwargs)
+        slice_point["lynx_peaks"] = peaks
+        return peaks
+
+    @staticmethod
+    def flatten_peaks(peaks):
+        """Flatten get_peak_info output into scalar columns for _write_part."""
+        out = {}
+        for band, d in peaks.items():
+            out[f"peak_flux_{band}"] = d["flux_nJy"]
+            out[f"peak_t_{band}"] = d["t_peak_days"]
+            out[f"peak_at_edge_{band}"] = d["at_edge"]
+        return out
+
     @staticmethod
     def _to_scalar(v):
         arr = np.asarray(v)
@@ -213,12 +238,13 @@ class BaseLynxMetric(BaseMetric):
             "BasicMathNode",
             "ra_dec_sampler_ra",
             "ra_dec_sampler_dec",
-            "param_ra_dec_sampler_selected_table_index",
+            "table_index",
+            "GivenValueSampler",
         )
         for k, v in params.to_dict().items():
             if any(s in str(k) for s in skip):
                 continue
-            row[f"param_{str(k).replace('.', '_')}"] = [self._to_scalar(v)]
+            row[f"{str(k).replace('.', '_')}"] = [self._to_scalar(v)]
         nf = NestedFrame(row, index=[sid])
 
         if lc is not None and len(lc) > 0:
@@ -268,6 +294,18 @@ class BaseLynxMetric(BaseMetric):
         if filename is not None:
             results.to_parquet(os.path.join(self.save_dir, filename))
         return results
+
+    def get_rise_cutoff(self, data_slice, slice_point, band_wavelengths=None):
+        """
+        MJD of the peak (rise cutoff),
+        from saved results or computed from the model.
+        """
+        if self.from_results:
+            return float(data_slice[0]["t_peak_mjd"])
+        peaks = self.get_peak_info(slice_point, band_wavelengths=band_wavelengths or {"g": 4827.0})
+        model, state = slice_point["lynx_model"], slice_point["lynx_params"]
+        t0 = model.get_local_params(state)["t0"]
+        return t0 + peaks["g"]["t_peak_days"]
 
 
 class LynxObsCountMetric(BaseLynxMetric):

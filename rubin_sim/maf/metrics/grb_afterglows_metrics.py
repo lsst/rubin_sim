@@ -45,7 +45,7 @@ class GRBAfterglowMetric(BaseLynxMetric):
         metric_value_spectrig = False
         params = None
         if self.save_params:
-            params = self.get_lynx_params(data_slice, slice_point)["source"]
+            params = self.get_lynx_params(data_slice, slice_point)
         lc = self.get_lightcurve(data_slice, slice_point)
         if lc is not None:
             flux = lc["flux"].to_numpy()
