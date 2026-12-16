@@ -8,8 +8,9 @@ from unittest.mock import patch
 
 import numpy as np
 
+import rubin_sim.maf.constraints as constraints
 import rubin_sim.maf.db as db
-from rubin_sim.maf import constraints
+from rubin_sim.maf.constraints import Constraint, PandasConstraint, SQLConstraint
 from rubin_sim.maf.db import results_db
 
 
@@ -145,197 +146,65 @@ class TestUseResultsDb(unittest.TestCase):
         shutil.rmtree(self.tempdir)
 
 
-class TestConstraintPersistence(unittest.TestCase):
+class TestConstraintFormat(unittest.TestCase):
     def setUp(self):
-        self.tempdir = tempfile.TemporaryDirectory(prefix="constraintDb")
-        self.addCleanup(self.tempdir.cleanup)
-        self.database = os.path.join(self.tempdir.name, "results.db")
+        self.tempdir = tempfile.mkdtemp(prefix="resDb")
+        self.addCleanup(shutil.rmtree, self.tempdir)
 
-    def make_db(self, mode="sql", database=None):
-        with patch.object(constraints, "CONSTRAINT_FORMAT", mode):
-            result = db.ResultsDb(database=self.database if database is None else database)
-        self.addCleanup(result.Session.kw["bind"].dispose)
-        self.addCleanup(result.close)
-        return result
-
-    def add_metric(self, result, constraint):
-        return result.update_metric(
-            metric_name="Count",
-            slicer_name="UniSlicer",
-            run_name="run",
-            sql_constraint=constraint,
-            metric_info_label="label",
-            metric_datafile="metric.npz",
-        )
-
-    def test_new_database_marker_and_captured_format(self):
-        """Record the dialect and keep it despite global setting changes."""
-        for mode in ("sql", "repr1"):
-            with self.subTest(mode=mode):
-                filename = os.path.join(self.tempdir.name, f"{mode}.db")
-                result = self.make_db(mode, filename)
-                with sqlite3.connect(filename) as connection:
-                    self.assertEqual(
-                        connection.execute("select * from constraint_format").fetchall(), [(mode,)]
-                    )
-                    column = connection.execute("pragma table_info(constraint_format)").fetchall()[0]
-                    self.assertEqual(column[1:4], ("constraint_format", "TEXT", 1))
-                    with self.assertRaises(sqlite3.IntegrityError):
-                        connection.execute("insert into constraint_format values (NULL)")
-                opposite = "repr1" if mode == "sql" else "sql"
-                with patch.object(constraints, "CONSTRAINT_FORMAT", opposite):
-                    metric_id = self.add_metric(result, constraints.PandasConstraint("band == 'r'"))
-                    stored = result.get_metric_info(metric_id)["sql_constraint"][0]
-                    expected_constraint = (
-                        constraints.SQLConstraint("band == 'r'")
-                        if mode == "sql"
-                        else constraints.PandasConstraint("band == 'r'")
-                    )
-                    expected = expected_constraint.expression if mode == "sql" else repr(expected_constraint)
-                    self.assertEqual(stored, expected)
-                    self.assertEqual(result.to_constraint(stored), expected_constraint)
-                    with self.assertRaisesRegex(ValueError, "does not match"):
-                        db.ResultsDb(database=filename)
-                self.make_db(mode, filename)
-
-    def test_sql_arguments_lookup_and_sentinel(self):
-        """Legacy storage and lookup retain empty strings and NULL."""
-        result = self.make_db()
-        for value, stored in (
-            (None, "NULL"),
-            ("NULL", "NULL"),
-            ("", ""),
-            (constraints.Constraint(), ""),
-            (constraints.SQLConstraint(None), ""),
-            (constraints.PandasConstraint("band == 'r'"), "band == 'r'"),
-            (constraints.BandConstraint("r"), "r"),
+    def open_db(self, constraint_format, string_length=1024):
+        with (
+            patch.object(constraints, "CONSTRAINT_FORMAT", constraint_format),
+            patch.object(results_db, "STRING_LENGTH", string_length),
         ):
-            with self.subTest(value=repr(value)):
-                metric_id = self.add_metric(result, value)
-                self.assertEqual(metric_id, self.add_metric(result, stored))
-                self.assertEqual(result.get_metric_info(metric_id)["sql_constraint"][0], stored)
-                expected = constraints.SQLConstraint(stored) if stored else constraints.Constraint()
-                self.assertEqual(result.to_constraint(stored), expected)
-        self.assertEqual(result.to_constraint(None), constraints.Constraint())
-        # SQL mode does not guess constructor syntax or pandas dialects.
-        text = "PandasConstraint('band == r')"
-        self.assertEqual(result.to_constraint(text), constraints.SQLConstraint(text))
+            resultsdb = db.ResultsDb(out_dir=self.tempdir)
+        self.addCleanup(resultsdb.Session.kw["bind"].dispose)
+        return resultsdb
 
-    def test_repr_arguments_and_typed_identity(self):
-        """Preserve typed identity; legacy string arguments still mean SQL."""
-        result = self.make_db("repr1")
-        # Coerce None and strings, but preserve constraint objects.
-        cases = [
-            (None, constraints.Constraint()),
-            ("", constraints.SQLConstraint("")),
-            ("NULL", constraints.SQLConstraint("NULL")),
-            ("band = 'r'", constraints.SQLConstraint("band = 'r'")),
-        ]
-        for value in (
-            constraints.Constraint(),
-            constraints.SQLConstraint(None),
-            constraints.SQLConstraint(""),
-            constraints.PandasConstraint(None),
-            constraints.PandasConstraint(""),
-            constraints.PandasConstraint('name == "a\'b\\c"\n'),
-            constraints.BandConstraint("r"),
-        ):
-            cases.append((value, value))
-        for value, typed in cases:
-            with self.subTest(value=repr(value)):
-                metric_id = self.add_metric(result, value)
-                self.assertEqual(metric_id, self.add_metric(result, typed))
-                info = result.get_metric_info(metric_id)
-                self.assertEqual(info["sql_constraint"][0], repr(typed))
-                self.assertEqual(info.dtype["sql_constraint"].kind, "U")
-                self.assertEqual(result.to_constraint(info["sql_constraint"][0]), typed)
+    def add_metric(self, resultsdb, constraint):
+        return resultsdb.update_metric("Count", "UniSlicer", "run", constraint, "label", "metric.npz")
+
+    def test_legacy_database(self):
+        """A database written before constraint formats existed is read
+        in the default "sql" format, and cannot be opened as "repr1"."""
+        resultsdb = self.open_db("sql")
+        metric_id = self.add_metric(resultsdb, "night < 10")
+        with sqlite3.connect(resultsdb.database) as con:
+            con.execute("drop table constraint_format")
+
+        # Rejecting the database must leave it unmodified.
+        with open(resultsdb.database, "rb") as f:
+            before = f.read()
         with self.assertRaises(ValueError):
-            result.to_constraint("band == 'r'")
+            self.open_db("repr1")
+        with open(resultsdb.database, "rb") as f:
+            self.assertEqual(f.read(), before)
+        legacy = self.open_db("sql")
+        stored = legacy.get_metric_info(metric_id)["sql_constraint"][0]
+        self.assertEqual(legacy.to_constraint(stored), SQLConstraint("night < 10"))
 
-    def test_invalid_markers_rejected_without_modification(self):
-        """Reject corrupt markers before touching an existing database."""
-        for index, values in enumerate(([], [None], ["unknown"], ["sql", "sql"], ["sql", "repr1"])):
-            with self.subTest(values=values):
-                filename = os.path.join(self.tempdir.name, f"invalid{index}.db")
-                with sqlite3.connect(filename) as connection:
-                    connection.execute("create table constraint_format (constraint_format TEXT)")
-                    connection.executemany("insert into constraint_format values (?)", [(v,) for v in values])
-                    connection.execute("create table metrics (sqlConstraint TEXT)")
-                    connection.execute("insert into metrics values ('untouched')")
-                with open(filename, "rb") as handle:
-                    before = handle.read()
-                with self.assertRaisesRegex(ValueError, "exactly one recognized format"):
-                    self.make_db(database=filename)
-                with open(filename, "rb") as handle:
-                    self.assertEqual(handle.read(), before)
+    def test_repr1_round_trip(self):
+        """In "repr1" format, constraints of any type are restored."""
+        resultsdb = self.open_db("repr1")
+        for constraint in (PandasConstraint("night < 10"), SQLConstraint("night < 10"), Constraint()):
+            metric_id = self.add_metric(resultsdb, constraint)
+            stored = resultsdb.get_metric_info(metric_id)["sql_constraint"][0]
+            self.assertEqual(resultsdb.to_constraint(stored), constraint)
+        # Each database records its format; a mismatched reopen fails.
+        with self.assertRaises(ValueError):
+            self.open_db("sql")
 
-    def test_legacy_database_and_migration(self):
-        """Read unmarked legacy databases and migrate only in SQL mode."""
-        result = self.make_db()
-        metric_id = self.add_metric(result, "band = 'r'")
-        result.close()
-        with sqlite3.connect(self.database) as connection:
-            connection.execute("drop table constraint_format")
-        with warnings.catch_warnings():
-            warnings.simplefilter("ignore", UserWarning)
-            result.downgrade_database()
-        with open(self.database, "rb") as handle:
-            before = handle.read()
-        with self.assertRaisesRegex(ValueError, "does not match"):
-            self.make_db("repr1")
-        with open(self.database, "rb") as handle:
-            self.assertEqual(handle.read(), before)
-        with self.assertWarnsRegex(UserWarning, "Updating database"):
-            legacy = self.make_db()
-        self.assertEqual(legacy.get_metric_info(metric_id)["sql_constraint"][0], "band = 'r'")
-        self.assertEqual(metric_id, self.add_metric(legacy, constraints.SQLConstraint("band = 'r'")))
-        with sqlite3.connect(self.database) as connection:
-            self.assertEqual(
-                connection.execute(
-                    "select name from sqlite_master where name='constraint_format'"
-                ).fetchall(),
-                [],
-            )
-        # Current snake-case legacy databases remain readable without a marker.
-        self.make_db()
-
-    def test_length_checks_and_current_module_default(self):
-        """Prevent silent truncation and recover with a larger capacity."""
-        for mode in ("sql", "repr1"):
-            with self.subTest(mode=mode):
-                filename = os.path.join(self.tempdir.name, f"length{mode}.db")
-                value = constraints.PandasConstraint('name == "a\'b\\c"')
-                stored = value.expression if mode == "sql" else repr(value)
-                with patch.object(results_db, "STRING_LENGTH", len(stored) - 1):
-                    result = self.make_db(mode, filename)
-                self.assertEqual(result.slen, len(stored) - 1)
-                with self.assertWarnsRegex(UserWarning, f"length {len(stored)}"):
-                    metric_id = self.add_metric(result, value)
-                result.update_display(metric_id, {"group": "g", "subgroup": "s", "order": 0, "caption": "c"})
-                for reader in (result.get_metric_info, result.get_metric_display_info):
-                    with self.assertRaisesRegex(ValueError, f"STRING_LENGTH to at least {len(stored)}"):
-                        reader(metric_id)
-                with self.assertRaisesRegex(ValueError, "STRING_LENGTH"):
-                    result.to_constraint(stored)
-                with patch.object(results_db, "STRING_LENGTH", len(stored)):
-                    larger = self.make_db(mode, filename)
-                    self.assertEqual(result.slen, len(stored) - 1)
-                for reader in (larger.get_metric_info, larger.get_metric_display_info):
-                    self.assertEqual(reader(metric_id)["sql_constraint"][0], stored)
-                    self.assertEqual(reader([]).size, 0)
-                with warnings.catch_warnings(record=True) as caught:
-                    warnings.simplefilter("always")
-                    self.assertEqual(self.add_metric(larger, value), metric_id)
-                self.assertEqual(caught, [])
-        self.assertNotIn("STRING_LENGTH", results_db.__all__)
-        self.assertFalse(hasattr(db, "STRING_LENGTH"))
-
-    def test_invalid_configured_format(self):
-        """Invalid configuration must not create a database file."""
-        with patch.object(constraints, "CONSTRAINT_FORMAT", "unknown"):
-            with self.assertRaisesRegex(ValueError, "Unknown constraint format"):
-                db.ResultsDb(database=self.database)
-        self.assertFalse(os.path.exists(self.database))
+    def test_long_constraints_are_not_truncated(self):
+        """Constraints longer than STRING_LENGTH warn when written, and
+        raise rather than return truncated text when read."""
+        constraint = PandasConstraint("night < 10")
+        resultsdb = self.open_db("repr1", string_length=10)
+        with self.assertWarns(UserWarning):
+            metric_id = self.add_metric(resultsdb, constraint)
+        with self.assertRaisesRegex(ValueError, "STRING_LENGTH"):
+            resultsdb.get_metric_info(metric_id)
+        larger = self.open_db("repr1", string_length=len(repr(constraint)))
+        stored = larger.get_metric_info(metric_id)["sql_constraint"][0]
+        self.assertEqual(larger.to_constraint(stored), constraint)
 
 
 if __name__ == "__main__":

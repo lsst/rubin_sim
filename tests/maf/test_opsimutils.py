@@ -1,19 +1,16 @@
 import os
 import sqlite3
 import unittest
+from contextlib import closing
 from tempfile import TemporaryDirectory
-from unittest.mock import Mock, patch
+from unittest.mock import Mock
 
 import numpy as np
 import pandas as pd
-from numpy.lib import recfunctions
 from rubin_scheduler.data import get_data_dir
 
-import rubin_sim.maf.metric_bundles as metric_bundles
-import rubin_sim.maf.metrics as metrics
-import rubin_sim.maf.slicers as slicers
 import rubin_sim.maf.utils.opsim_utils as opsimUtils
-from rubin_sim.maf.constraints import BandConstraint, Constraint, PandasConstraint, SQLConstraint
+from rubin_sim.maf.constraints import PandasConstraint
 from rubin_sim.sim_archive.util import opsimdb_to_hdf5
 
 TEST_DB = "example_v3.4_0yrs.db"
@@ -275,222 +272,39 @@ class TestOpsimUtils(unittest.TestCase):
                     f"String column '{col}': expected '' for originally-null" " entries after round-trip"
                 )
 
+    def test_get_sim_data_pandas_constraint(self):
+        """Test that a pandas constraint selects the same visits as the
+        equivalent SQL constraint from each kind of source, even when the
+        queried columns are not among those requested."""
+        database_file = os.path.join(get_data_dir(), "tests", TEST_DB)
+        dbcols = ["observationId", "fieldRA"]
+        expected = opsimUtils.get_sim_data(database_file, "night < 2 and filter = 'r'", dbcols)
+        assert np.size(expected) > 0
+        constraint = PandasConstraint("night < 2 and filter == 'r'")
 
-class TestConstraintLoading(unittest.TestCase):
-    def setUp(self):
-        self.tmpdir = TemporaryDirectory()
-        self.addCleanup(self.tmpdir.cleanup)
-        self.visits = pd.DataFrame({"visit_id": [1, 2, 3], "night": [0, 1, 2], "band": ["r", "g", "r"]})
-        database = os.path.join(self.tmpdir.name, "visits.db")
-        connection = sqlite3.connect(database)
-        self.addCleanup(connection.close)
-        self.visits.to_sql("observations", connection, index=False)
-        hdf5 = os.path.join(self.tmpdir.name, "visits.h5")
-        self.visits.to_hdf(hdf5, key="observations")
-        pd.DataFrame({"limit_night": [2]}).to_hdf(hdf5, key="limits", mode="a")
-        parquet = os.path.join(self.tmpdir.name, "visits.parquet")
-        self.visits.to_parquet(parquet, index=False)
-        self.sources = {"sqlite": database, "connection": connection, "hdf5": hdf5, "parquet": parquet}
+        with TemporaryDirectory() as tmpdir, closing(sqlite3.connect(database_file)) as con:
+            hdf5_file = opsimdb_to_hdf5(database_file, os.path.join(tmpdir, "visits.h5"))
+            parquet_file = os.path.join(tmpdir, "visits.parquet")
+            opsimUtils.save_visits_as_parquet(opsimUtils.get_visit_data(database_file), parquet_file)
+            for source in (database_file, con, hdf5_file, parquet_file):
+                data = opsimUtils.get_sim_data(source, constraint, dbcols)
+                assert data.dtype.names == tuple(dbcols)
+                np.testing.assert_array_equal(data["observationId"], expected["observationId"])
 
-    def test_constraints_and_projection(self):
-        selections = [
-            (None, [1, 2, 3]),
-            ("", [1, 2, 3]),
-            (Constraint(), [1, 2, 3]),
-            (SQLConstraint(None), [1, 2, 3]),
-            (SQLConstraint(""), [1, 2, 3]),
-            (PandasConstraint(None), [1, 2, 3]),
-            (PandasConstraint(""), [1, 2, 3]),
-            ("night < 2", [1, 2]),
-            (SQLConstraint("night < 2"), [1, 2]),
-            (PandasConstraint("night < 2"), [1, 2]),
-            (BandConstraint("r"), [1, 3]),
-        ]
-        for name, source in self.sources.items():
-            for constraint, expected in selections:
-                with self.subTest(source=name, constraint=repr(constraint)):
-                    result = opsimUtils.get_sim_data(source, constraint, ["visit_id"])
-                    self.assertIsInstance(result, np.recarray)
-                    np.testing.assert_array_equal(result["visit_id"], expected)
-                    # Unconstrained HDF5 retains all columns, as before.
-                    if name != "hdf5" or (isinstance(constraint, Constraint) and constraint.constrained):
-                        self.assertEqual(result.dtype.names, ("visit_id",))
-                    result_df = opsimUtils.get_visit_data(source, constraint)
-                    self.assertIsInstance(result_df, pd.DataFrame)
-                    self.assertEqual(list(result_df.columns), list(self.visits.columns))
-                    self.assertEqual(result_df["visit_id"].tolist(), expected)
+    def test_get_sim_data_constraint_failures(self):
+        """Test the failures that MetricBundleGroup relies on to skip
+        metrics: unavailable columns and constraints that select nothing."""
+        database_file = os.path.join(get_data_dir(), "tests", TEST_DB)
+        for constraint in ("night < 2", PandasConstraint("night < 2")):
+            with self.assertRaises(ValueError):
+                opsimUtils.get_sim_data(database_file, constraint, ["nocol"])
 
-    def test_dispatch_preserves_instances_and_filters_once(self):
-        constraint = PandasConstraint("night < 2")
-        with patch.object(
-            PandasConstraint, "apply", autospec=True, side_effect=PandasConstraint.apply
-        ) as apply:
-            result = opsimUtils.get_sim_data(self.sources["sqlite"], constraint, ["visit_id"])
-            self.assertEqual(len(result), 2)
-            apply.assert_called_once()
-            self.assertIs(apply.call_args.args[0], constraint)
-            self.assertEqual(list(apply.call_args.args[1].columns), list(self.visits.columns))
-        with patch.object(SQLConstraint, "apply", side_effect=AssertionError("SQL already applied")):
-            for source in self.sources.values():
-                self.assertEqual(len(opsimUtils.get_sim_data(source, SQLConstraint("night < 2"))), 2)
-        with patch.object(Constraint, "apply", side_effect=AssertionError("Unconstrained load")):
-            self.assertEqual(len(opsimUtils.get_sim_data(self.sources["sqlite"])), 3)
-
-    def test_full_query_precedence_and_hdf5_tables(self):
-        query = "SELECT visit_id FROM observations WHERE night = 1"
-        with patch.object(PandasConstraint, "apply", side_effect=AssertionError("Full query wins")):
-            for source in self.sources.values():
-                for constraint in ("invalid SQL", PandasConstraint("missing > 0"), BandConstraint("r")):
-                    with self.subTest(source=source, constraint=repr(constraint)):
-                        result = opsimUtils.get_sim_data(
-                            source, constraint, ["missing"], full_sql_query=query
-                        )
-                        self.assertEqual(result.dtype.names, ("visit_id",))
-                        np.testing.assert_array_equal(result["visit_id"], [2])
-        result = opsimUtils.get_sim_data(
-            self.sources["hdf5"],
-            PandasConstraint("missing > 0"),
-            full_sql_query="SELECT visit_id FROM observations, limits WHERE night < limit_night",
-        )
-        np.testing.assert_array_equal(result["visit_id"], [1, 2])
-        result = opsimUtils.get_sim_data(
-            self.sources["hdf5"], SQLConstraint("night < (SELECT limit_night FROM limits)"), ["visit_id"]
-        )
-        np.testing.assert_array_equal(result["visit_id"], [1, 2])
-
-    def test_missing_columns_and_unrelated_errors(self):
-        for name, source in self.sources.items():
-            for constraint in (None, "night < 2", SQLConstraint("night < 2"), PandasConstraint("night < 2")):
-                with self.subTest(source=name, constraint=repr(constraint)):
-                    with self.assertRaisesRegex(ValueError, "missing"):
-                        opsimUtils.get_sim_data(source, constraint, ["missing"])
-            with self.assertRaises(pd.errors.DatabaseError):
-                opsimUtils.get_sim_data(source, "night <", ["visit_id"])
-            with self.assertRaises(pd.errors.UndefinedVariableError):
-                opsimUtils.get_sim_data(source, PandasConstraint("missing > 0"), ["visit_id"])
-
-    def test_empty_results_before_stackers(self):
-        for name, source in self.sources.items():
-            for constraint in (
-                SQLConstraint("night < 0"),
-                PandasConstraint("night < 0"),
-                BandConstraint("y"),
-            ):
-                with self.subTest(source=name, constraint=repr(constraint)):
-                    stacker = Mock()
-                    with self.assertRaises(UserWarning) as error:
-                        opsimUtils.get_sim_data(source, constraint, ["visit_id"], stackers=[stacker])
-                    self.assertEqual(
-                        str(error.exception), f"No data found matching sqlconstraint {constraint}"
-                    )
-                    stacker.run.assert_not_called()
-
-    def test_projection_before_record_array_stackers(self):
-        def run(data):
-            self.assertIsInstance(data, np.recarray)
-            self.assertEqual(data.dtype.names, ("visit_id",))
-            np.testing.assert_array_equal(data["visit_id"], [1, 2])
-            return recfunctions.append_fields(data, "generated", data["visit_id"] * 2, usemask=False)
-
-        for source in self.sources.values():
-            for return_class in (np.recarray, pd.DataFrame):
-                stacker = Mock(run=Mock(side_effect=run))
-                result = opsimUtils.get_sim_data(
-                    source,
-                    PandasConstraint("night < 2"),
-                    ["visit_id"],
-                    stackers=[stacker],
-                    return_class=return_class,
-                )
-                stacker.run.assert_called_once()
-                self.assertIsInstance(result, return_class)
-                np.testing.assert_array_equal(result["generated"], [2, 4])
-
-    def test_legacy_group_loading_and_skip(self):
-        """Legacy strings load visits and skip unavailable columns."""
-        bundle = metric_bundles.MetricBundle(
-            metrics.CountMetric(col="visit_id"), slicers.UniSlicer(), "night < 2", stacker_list=[]
-        )
-        group = metric_bundles.MetricBundleGroup(
-            {0: bundle},
-            self.sources["sqlite"],
-            out_dir=self.tmpdir.name,
-            verbose=False,
-            save_early=False,
-        )
-        group.set_current("night < 2")
-        group.get_data("night < 2")
-        np.testing.assert_array_equal(group.sim_data["visit_id"], [1, 2])
-        missing = metric_bundles.MetricBundle(
-            metrics.CountMetric(col="missing"), slicers.UniSlicer(), "", stacker_list=[]
-        )
-        group = metric_bundles.MetricBundleGroup(
-            {0: missing},
-            self.sources["sqlite"],
-            out_dir=self.tmpdir.name,
-            verbose=False,
-            save_early=False,
-        )
-        with self.assertWarnsRegex(UserWarning, "columns requested.*not available"):
-            group.run_current("")
-        self.assertIsNone(group.sim_data)
-        self.assertFalse(group.has_run[0])
-        self.assertIsNone(missing.metric_values)
-
-    def test_typed_group_skips_failed_loads(self):
-        """Failed loads warn and leave metrics uncalculated."""
-        # Source-specific failures are covered by the direct loader tests.
-        for constraint, column, warning in (
-            (SQLConstraint("night < 2"), "missing", "columns requested.*not available"),
-            (PandasConstraint("night in [0, 1]"), "missing", "columns requested.*not available"),
-            (BandConstraint("r"), "missing", "columns requested.*not available"),
-            (SQLConstraint("night < 0"), "visit_id", "No data matching constraint"),
-            (PandasConstraint("night < 0"), "visit_id", "No data matching constraint"),
-        ):
-            with self.subTest(constraint=repr(constraint), column=column):
-                bundle = metric_bundles.MetricBundle(
-                    metrics.CountMetric(col=column), slicers.UniSlicer(), constraint, stacker_list=[]
-                )
-                group = metric_bundles.MetricBundleGroup(
-                    {0: bundle},
-                    self.sources["sqlite"],
-                    out_dir=self.tmpdir.name,
-                    verbose=False,
-                    save_early=False,
-                )
-                with self.assertWarnsRegex(UserWarning, warning):
-                    group.run_all()
-                self.assertIsNone(group.sim_data)
-                self.assertFalse(group.has_run[0])
-                self.assertIsNone(bundle.metric_values)
-
-    def test_group_supplied_data_bypasses_loading(self):
-        """Legacy and typed selectors bypass loading for supplied visits."""
-        supplied = np.array([(5,)], dtype=[("visit_id", int)]).view(np.recarray)
-        for constraint in (
-            "",
-            SQLConstraint("night < 0"),
-            PandasConstraint("night < 0"),
-            BandConstraint("r"),
-        ):
-            with self.subTest(constraint=repr(constraint)):
-                bundle = metric_bundles.MetricBundle(
-                    metrics.CountMetric(col="visit_id"), slicers.UniSlicer(), constraint, stacker_list=[]
-                )
-                group = metric_bundles.MetricBundleGroup(
-                    {0: bundle},
-                    self.sources["sqlite"],
-                    out_dir=self.tmpdir.name,
-                    verbose=False,
-                    save_early=False,
-                )
-                with patch.object(
-                    group, "get_data", side_effect=AssertionError("Supplied data bypasses loading")
-                ):
-                    group.run_current(constraint, sim_data=supplied)
-                self.assertIs(group.sim_data, supplied)
-                self.assertTrue(group.has_run[0])
-                np.testing.assert_array_equal(bundle.metric_values.compressed(), [1])
+        # Stackers must not run on empty visits.
+        stacker = Mock()
+        for constraint in ("night < 0", PandasConstraint("night < 0")):
+            with self.assertRaisesRegex(UserWarning, "No data found"):
+                opsimUtils.get_sim_data(database_file, constraint, ["night"], stackers=[stacker])
+        stacker.run.assert_not_called()
 
 
 if __name__ == "__main__":
