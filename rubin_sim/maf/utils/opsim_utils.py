@@ -16,8 +16,11 @@ from typing import Any, Union
 import nested_pandas as npd
 import numpy as np
 import pandas as pd
+import pyarrow.parquet as pq
 from sqlalchemy import create_engine, inspect
 from sqlalchemy.engine import make_url
+
+from rubin_sim.maf.constraints import Constraint, SQLConstraint
 
 
 def _local_get_sim_data(
@@ -30,10 +33,27 @@ def _local_get_sim_data(
     *,
     return_class=np.recarray,
 ):
-    if sqlconstraint is None:
-        sqlconstraint = ""
+    if not isinstance(sqlconstraint, Constraint):
+        sqlconstraint = (
+            Constraint() if sqlconstraint is None or sqlconstraint == "" else SQLConstraint(sqlconstraint)
+        )
 
-    need_sql: bool = full_sql_query is not None or len(sqlconstraint) > 0
+    sql_predicate = sqlconstraint.sql_where_predicate
+    # Deferred constraints need query-only columns until after filtering.
+    deferred_filter = full_sql_query is None and sqlconstraint.constrained and sql_predicate is None
+    source_cols = None if deferred_filter else dbcols
+    need_sql: bool = full_sql_query is not None or bool(sql_predicate)
+
+    def check_columns(columns):
+        if dbcols is not None and full_sql_query is None:
+            missing = [column for column in dbcols if column not in columns]
+            if missing:
+                raise ValueError(f"Requested database columns are not available: {missing}")
+
+    def read_sql(connection):
+        if source_cols is not None and full_sql_query is None:
+            check_columns(pd.read_sql(f"SELECT * FROM {table_name} LIMIT 0", connection).columns)
+        return pd.read_sql(query, connection)
 
     # Check that file exists
     if isinstance(db_con, str):
@@ -87,11 +107,11 @@ def _local_get_sim_data(
         table_name = "observations"
 
     if full_sql_query is None:
-        col_str = "*" if dbcols is None else ", ".join(dbcols)
+        col_str = "*" if source_cols is None else ", ".join(source_cols)
 
         query = "SELECT %s FROM %s" % (col_str, table_name)
-        if len(sqlconstraint) > 0:
-            query += " WHERE %s" % (sqlconstraint)
+        if sql_predicate:
+            query += " WHERE %s" % (sql_predicate)
         query += ";"
     else:
         query = full_sql_query
@@ -100,34 +120,45 @@ def _local_get_sim_data(
 
     match source_type:
         case "connection":
-            sim_data = pd.read_sql(query, db_con)
+            sim_data = read_sql(db_con)
         case "sqlite3":
             with closing(sqlite3.connect(db_con)) as con:
-                sim_data = pd.read_sql(query, con)
+                sim_data = read_sql(con)
         case "hdf5":
             if need_sql:
                 with closing(sqlite3.connect(":memory:")) as con:
                     with pd.HDFStore(db_con, mode="r") as store:
                         for key in store.keys():
-                            table_name = key.lstrip("/")
+                            stored_table_name = key.lstrip("/")
                             table_values = pd.read_hdf(db_con, key=key)
-                            table_values.to_sql(table_name, con, index=False)
-                    sim_data = pd.read_sql(query, con)
+                            table_values.to_sql(stored_table_name, con, index=False)
+                    sim_data = read_sql(con)
             else:
                 sim_data = pd.read_hdf(db_con, key=table_name)
+                if not deferred_filter:
+                    check_columns(sim_data.columns)
         case "parquet":
             if need_sql:
                 with closing(sqlite3.connect(":memory:")) as con:
                     raw_observations = pd.read_parquet(db_con)
                     raw_observations.to_sql("observations", con, index=False)
-                    sim_data = pd.read_sql(query, con)
+                    sim_data = read_sql(con)
             else:
-                sim_data = npd.read_parquet(db_con, columns=dbcols)
+                if not deferred_filter and dbcols is not None:
+                    check_columns(pq.read_schema(db_con).names)
+                sim_data = npd.read_parquet(db_con, columns=source_cols)
         case _:
             raise RuntimeError(f"Cannot find {db_con}.")
 
+    if deferred_filter:
+        sim_data = sqlconstraint.apply(sim_data)
+
     if len(sim_data) == 0:
         raise UserWarning("No data found matching sqlconstraint %s" % (sqlconstraint))
+
+    if deferred_filter and dbcols is not None:
+        check_columns(sim_data.columns)
+        sim_data = sim_data[dbcols]
 
     # Now add the stacker columns.
     # This fails for pandas.DataFrames, so convert to recarray
@@ -231,8 +262,9 @@ def get_sim_data(
     db_con : `str` or SQLAlchemy connectable, or sqlite3 connection
         Filename or lsst.resources path to an hdf5 or sqlite3 file,
         or a connection object that can be used by pandas.read_sql
-    sqlconstraint : `str` or None
-        SQL constraint to apply to query for observations.
+    sqlconstraint : `str`, `Constraint` or None
+        Visit constraint. Strings are SQL WHERE predicates; constraint objects
+        may filter loaded visits with pandas before running stackers.
         Ignored if full_sql_query is set.
     dbcols : `list` [`str`]
         Columns required from the database. Ignored if full_sql_query is set.
@@ -304,8 +336,9 @@ def get_visit_data(
     db_con : `str` or SQLAlchemy connectable, or sqlite3 connection
         Filename or lsst.resources path to an hdf5 or sqlite3 file,
         or a connection object that can be used by pandas.read_sql
-    sqlconstraint : `str` or None
-        SQL constraint to apply to query for observations.
+    sqlconstraint : `str`, `Constraint` or None
+        Visit constraint. Strings are SQL WHERE predicates; constraint objects
+        may filter loaded visits with pandas before running stackers.
         Ignored if full_sql_query is set.
     dbcols : `list` [`str`]
         Columns required from the database. Ignored if full_sql_query is set.
