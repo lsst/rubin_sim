@@ -441,6 +441,44 @@ class TestConstraintLoading(unittest.TestCase):
         self.assertIs(group.sim_data, supplied)
         self.assertTrue(group.has_run[0])
 
+    def test_typed_group_skip_and_supplied_data(self):
+        for source in self.sources.values():
+            for constraint, column, warning in (
+                (SQLConstraint("night < 2"), "missing", "columns requested.*not available"),
+                (PandasConstraint("night in [0, 1]"), "missing", "columns requested.*not available"),
+                (BandConstraint("r"), "missing", "columns requested.*not available"),
+                (SQLConstraint("night < 0"), "visit_id", "No data matching constraint"),
+                (PandasConstraint("night < 0"), "visit_id", "No data matching constraint"),
+            ):
+                with self.subTest(source=source, constraint=repr(constraint), column=column):
+                    if column == "missing":
+                        with self.assertRaisesRegex(ValueError, "missing"):
+                            opsimUtils.get_sim_data(source, constraint, [column])
+                    bundle = metric_bundles.MetricBundle(
+                        metrics.CountMetric(col=column), slicers.UniSlicer(), constraint, stacker_list=[]
+                    )
+                    group = metric_bundles.MetricBundleGroup(
+                        {0: bundle}, source, out_dir=self.tmpdir.name, save_early=False
+                    )
+                    with (
+                        patch.object(group, "_run_compatible") as run_compatible,
+                        self.assertWarnsRegex(UserWarning, warning),
+                    ):
+                        group.run_all()
+                    run_compatible.assert_not_called()
+                    self.assertIsNone(group.sim_data)
+                    self.assertFalse(group.has_run[0])
+                    self.assertIsNone(bundle.metric_values)
+                    self.assertEqual(list(group.current_bundle_dict), [0])
+                    supplied = np.array([(5,)], dtype=[(column, int)]).view(np.recarray)
+                    with patch.object(
+                        group, "get_data", side_effect=AssertionError("Supplied data bypasses loading")
+                    ):
+                        group.run_current(constraint, sim_data=supplied)
+                    self.assertIs(group.sim_data, supplied)
+                    self.assertTrue(group.has_run[0])
+                    np.testing.assert_array_equal(bundle.metric_values.compressed(), [1])
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -1,12 +1,14 @@
 import glob
 import os
 import shutil
+import sqlite3
 import tempfile
 import unittest
 import warnings
 from unittest.mock import patch
 
 import numpy as np
+import pandas as pd
 from rubin_scheduler.data import get_data_dir
 from rubin_scheduler.utils.code_utilities import sims_clean_up
 
@@ -69,6 +71,78 @@ class TestMetricBundle(unittest.TestCase):
         return metric_bundles.MetricBundle(
             metrics.CountMetric(col="value"), slicers.UniSlicer(), constraint, **kwargs
         )
+
+    def test_constraint_execution_and_persistence(self):
+        """Verify R1/R3 from selection through metric persistence."""
+        visits = pd.DataFrame(
+            {"value": [2, 5, 11, 17, 23], "night": [0, 1, 2, 3, 4], "band": ["r", "g", "r", "r", "g"]}
+        )
+        database = os.path.join(self.out_dir, "visits.db")
+        with sqlite3.connect(database) as connection:
+            visits.to_sql("observations", connection, index=False)
+        hdf5 = os.path.join(self.out_dir, "visits.h5")
+        visits.to_hdf(hdf5, key="observations")
+        parquet = os.path.join(self.out_dir, "visits.parquet")
+        visits.to_parquet(parquet, index=False)
+        # Specify expected rows and sums independently of the query engines.
+        cases = [
+            ("sql", None, [2, 5, 11, 17, 23], 58),
+            ("sql", "", [2, 5, 11, 17, 23], 58),
+            ("sql", "band = 'r' AND night < 3", [2, 11], 13),
+            ("repr1", constraints.PandasConstraint("band == 'r' and night in [0, 2]"), [2, 11], 13),
+            ("repr1", constraints.BandConstraint("r"), [2, 11, 17], 30),
+        ]
+        for source in (database, hdf5, parquet):
+            for i, (mode, constraint, expected_rows, expected_sum) in enumerate(cases):
+                with self.subTest(source=source, constraint=repr(constraint)):
+                    out_dir = os.path.join(self.out_dir, f"{os.path.basename(source)}_{i}")
+                    os.mkdir(out_dir)
+                    with patch.object(constraints, "CONSTRAINT_FORMAT", mode):
+                        results = db.ResultsDb(out_dir=out_dir)
+                        self.addCleanup(results.close)
+                        self.addCleanup(results.Session.kw["bind"].dispose)
+                        bundle = metric_bundles.MetricBundle(
+                            metrics.SumMetric(col="value"),
+                            slicers.UniSlicer(),
+                            constraint,
+                            stacker_list=[],
+                            summary_metrics=[metrics.MeanMetric()],
+                            run_name="requirement_run",
+                        )
+                        group = metric_bundles.MetricBundleGroup(
+                            {0: bundle}, source, out_dir=out_dir, results_db=results
+                        )
+                        group.run_all()
+                        group.write_all()
+                        self.assertTrue(group.has_run[0])
+                        np.testing.assert_array_equal(group.sim_data["value"], expected_rows)
+                        if source != hdf5 or bundle.constraint.constrained:
+                            self.assertEqual(group.sim_data.dtype.names, ("value",))
+                        np.testing.assert_array_equal(bundle.metric_values.data, [expected_sum])
+                        self.assertFalse(np.ma.getmaskarray(bundle.metric_values).any())
+                        self.assertEqual(list(bundle.summary_values.values()), [expected_sum])
+                        info = results.get_metric_info()
+                        self.assertEqual(len(info), 1)
+                        text = bundle.constraint.expression if mode == "sql" else repr(bundle.constraint)
+                        self.assertEqual(info["sql_constraint"][0], text)
+                        filename = os.path.join(out_dir, info["metric_datafile"][0])
+                        with np.load(filename, allow_pickle=True) as saved:
+                            self.assertEqual(saved["header"][()]["constraint"], text)
+                        restored = metric_bundles.MetricBundle.load(filename)
+                        self.assertEqual(restored.constraint, bundle.constraint)
+                        np.testing.assert_array_equal(restored.metric_values.data, [expected_sum])
+                        self.assertFalse(np.ma.getmaskarray(restored.metric_values).any())
+                        self.assertEqual(restored.summary_values, bundle.summary_values)
+                        # Check durable storage and decoding after reopening.
+                        results.close()
+                        reopened = db.ResultsDb(out_dir=out_dir)
+                        self.addCleanup(reopened.close)
+                        self.addCleanup(reopened.Session.kw["bind"].dispose)
+                        stored = reopened.get_metric_info()["sql_constraint"][0]
+                        self.assertEqual(reopened.to_constraint(stored), bundle.constraint)
+                        np.testing.assert_array_equal(
+                            reopened.get_summary_stats()["summary_value"], [expected_sum]
+                        )
 
     def test_constraint_ownership_and_labels(self):
         for value in (
