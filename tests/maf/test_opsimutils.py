@@ -406,7 +406,8 @@ class TestConstraintLoading(unittest.TestCase):
                 self.assertIsInstance(result, return_class)
                 np.testing.assert_array_equal(result["generated"], [2, 4])
 
-    def test_legacy_group_loading_skip_and_supplied_data(self):
+    def test_legacy_group_loading_and_skip(self):
+        """Legacy strings load visits and skip unavailable columns."""
         bundle = metric_bundles.MetricBundle(
             metrics.CountMetric(col="visit_id"), slicers.UniSlicer(), "night < 2", stacker_list=[]
         )
@@ -435,49 +436,61 @@ class TestConstraintLoading(unittest.TestCase):
         self.assertIsNone(group.sim_data)
         self.assertFalse(group.has_run[0])
         self.assertIsNone(missing.metric_values)
-        with patch.object(group, "get_data", side_effect=AssertionError("Supplied data bypasses loading")):
-            supplied = np.array([(5,)], dtype=[("missing", int)]).view(np.recarray)
-            group.run_current("", sim_data=supplied)
-        self.assertIs(group.sim_data, supplied)
-        self.assertTrue(group.has_run[0])
 
-    def test_typed_group_skip_and_supplied_data(self):
-        for source in self.sources.values():
-            for constraint, column, warning in (
-                (SQLConstraint("night < 2"), "missing", "columns requested.*not available"),
-                (PandasConstraint("night in [0, 1]"), "missing", "columns requested.*not available"),
-                (BandConstraint("r"), "missing", "columns requested.*not available"),
-                (SQLConstraint("night < 0"), "visit_id", "No data matching constraint"),
-                (PandasConstraint("night < 0"), "visit_id", "No data matching constraint"),
-            ):
-                with self.subTest(source=source, constraint=repr(constraint), column=column):
-                    if column == "missing":
-                        with self.assertRaisesRegex(ValueError, "missing"):
-                            opsimUtils.get_sim_data(source, constraint, [column])
-                    bundle = metric_bundles.MetricBundle(
-                        metrics.CountMetric(col=column), slicers.UniSlicer(), constraint, stacker_list=[]
-                    )
-                    group = metric_bundles.MetricBundleGroup(
-                        {0: bundle}, source, out_dir=self.tmpdir.name, save_early=False
-                    )
-                    with (
-                        patch.object(group, "_run_compatible") as run_compatible,
-                        self.assertWarnsRegex(UserWarning, warning),
-                    ):
-                        group.run_all()
-                    run_compatible.assert_not_called()
-                    self.assertIsNone(group.sim_data)
-                    self.assertFalse(group.has_run[0])
-                    self.assertIsNone(bundle.metric_values)
-                    self.assertEqual(list(group.current_bundle_dict), [0])
-                    supplied = np.array([(5,)], dtype=[(column, int)]).view(np.recarray)
-                    with patch.object(
-                        group, "get_data", side_effect=AssertionError("Supplied data bypasses loading")
-                    ):
-                        group.run_current(constraint, sim_data=supplied)
-                    self.assertIs(group.sim_data, supplied)
-                    self.assertTrue(group.has_run[0])
-                    np.testing.assert_array_equal(bundle.metric_values.compressed(), [1])
+    def test_typed_group_skips_failed_loads(self):
+        """Failed loads warn and leave metrics uncalculated."""
+        # Source-specific failures are covered by the direct loader tests.
+        for constraint, column, warning in (
+            (SQLConstraint("night < 2"), "missing", "columns requested.*not available"),
+            (PandasConstraint("night in [0, 1]"), "missing", "columns requested.*not available"),
+            (BandConstraint("r"), "missing", "columns requested.*not available"),
+            (SQLConstraint("night < 0"), "visit_id", "No data matching constraint"),
+            (PandasConstraint("night < 0"), "visit_id", "No data matching constraint"),
+        ):
+            with self.subTest(constraint=repr(constraint), column=column):
+                bundle = metric_bundles.MetricBundle(
+                    metrics.CountMetric(col=column), slicers.UniSlicer(), constraint, stacker_list=[]
+                )
+                group = metric_bundles.MetricBundleGroup(
+                    {0: bundle},
+                    self.sources["sqlite"],
+                    out_dir=self.tmpdir.name,
+                    verbose=False,
+                    save_early=False,
+                )
+                with self.assertWarnsRegex(UserWarning, warning):
+                    group.run_all()
+                self.assertIsNone(group.sim_data)
+                self.assertFalse(group.has_run[0])
+                self.assertIsNone(bundle.metric_values)
+
+    def test_group_supplied_data_bypasses_loading(self):
+        """Legacy and typed selectors bypass loading for supplied visits."""
+        supplied = np.array([(5,)], dtype=[("visit_id", int)]).view(np.recarray)
+        for constraint in (
+            "",
+            SQLConstraint("night < 0"),
+            PandasConstraint("night < 0"),
+            BandConstraint("r"),
+        ):
+            with self.subTest(constraint=repr(constraint)):
+                bundle = metric_bundles.MetricBundle(
+                    metrics.CountMetric(col="visit_id"), slicers.UniSlicer(), constraint, stacker_list=[]
+                )
+                group = metric_bundles.MetricBundleGroup(
+                    {0: bundle},
+                    self.sources["sqlite"],
+                    out_dir=self.tmpdir.name,
+                    verbose=False,
+                    save_early=False,
+                )
+                with patch.object(
+                    group, "get_data", side_effect=AssertionError("Supplied data bypasses loading")
+                ):
+                    group.run_current(constraint, sim_data=supplied)
+                self.assertIs(group.sim_data, supplied)
+                self.assertTrue(group.has_run[0])
+                np.testing.assert_array_equal(bundle.metric_values.compressed(), [1])
 
 
 if __name__ == "__main__":

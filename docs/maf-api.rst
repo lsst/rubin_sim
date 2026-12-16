@@ -6,6 +6,12 @@
 MAF API
 =======
 
+Constraints
+-----------
+
+.. automodule:: rubin_sim.maf.constraints
+    :members:
+    :show-inheritance:
 
 .. toctree::
 

@@ -154,8 +154,8 @@ class TestConstraintPersistence(unittest.TestCase):
     def make_db(self, mode="sql", database=None):
         with patch.object(constraints, "CONSTRAINT_FORMAT", mode):
             result = db.ResultsDb(database=self.database if database is None else database)
-        self.addCleanup(result.close)
         self.addCleanup(result.Session.kw["bind"].dispose)
+        self.addCleanup(result.close)
         return result
 
     def add_metric(self, result, constraint):
@@ -169,6 +169,7 @@ class TestConstraintPersistence(unittest.TestCase):
         )
 
     def test_new_database_marker_and_captured_format(self):
+        """Record the dialect and keep it despite global setting changes."""
         for mode in ("sql", "repr1"):
             with self.subTest(mode=mode):
                 filename = os.path.join(self.tempdir.name, f"{mode}.db")
@@ -185,19 +186,20 @@ class TestConstraintPersistence(unittest.TestCase):
                 with patch.object(constraints, "CONSTRAINT_FORMAT", opposite):
                     metric_id = self.add_metric(result, constraints.PandasConstraint("band == 'r'"))
                     stored = result.get_metric_info(metric_id)["sql_constraint"][0]
-                    expected = "band == 'r'" if mode == "sql" else "PandasConstraint(\"band == 'r'\")"
-                    self.assertEqual(stored, expected)
                     expected_constraint = (
                         constraints.SQLConstraint("band == 'r'")
                         if mode == "sql"
                         else constraints.PandasConstraint("band == 'r'")
                     )
+                    expected = expected_constraint.expression if mode == "sql" else repr(expected_constraint)
+                    self.assertEqual(stored, expected)
                     self.assertEqual(result.to_constraint(stored), expected_constraint)
                     with self.assertRaisesRegex(ValueError, "does not match"):
                         db.ResultsDb(database=filename)
                 self.make_db(mode, filename)
 
     def test_sql_arguments_lookup_and_sentinel(self):
+        """Legacy storage and lookup retain empty strings and NULL."""
         result = self.make_db()
         for value, stored in (
             (None, "NULL"),
@@ -220,12 +222,16 @@ class TestConstraintPersistence(unittest.TestCase):
         self.assertEqual(result.to_constraint(text), constraints.SQLConstraint(text))
 
     def test_repr_arguments_and_typed_identity(self):
+        """Preserve typed identity; legacy string arguments still mean SQL."""
         result = self.make_db("repr1")
-        values = [
-            None,
-            "",
-            "NULL",
-            "band = 'r'",
+        # Coerce None and strings, but preserve constraint objects.
+        cases = [
+            (None, constraints.Constraint()),
+            ("", constraints.SQLConstraint("")),
+            ("NULL", constraints.SQLConstraint("NULL")),
+            ("band = 'r'", constraints.SQLConstraint("band = 'r'")),
+        ]
+        for value in (
             constraints.Constraint(),
             constraints.SQLConstraint(None),
             constraints.SQLConstraint(""),
@@ -233,14 +239,10 @@ class TestConstraintPersistence(unittest.TestCase):
             constraints.PandasConstraint(""),
             constraints.PandasConstraint('name == "a\'b\\c"\n'),
             constraints.BandConstraint("r"),
-        ]
-        for value in values:
+        ):
+            cases.append((value, value))
+        for value, typed in cases:
             with self.subTest(value=repr(value)):
-                typed = (
-                    constraints.Constraint()
-                    if value is None
-                    else constraints.SQLConstraint(value) if isinstance(value, str) else value
-                )
                 metric_id = self.add_metric(result, value)
                 self.assertEqual(metric_id, self.add_metric(result, typed))
                 info = result.get_metric_info(metric_id)
@@ -251,9 +253,10 @@ class TestConstraintPersistence(unittest.TestCase):
             result.to_constraint("band == 'r'")
 
     def test_invalid_markers_rejected_without_modification(self):
-        for values in ([], [None], ["unknown"], ["sql", "sql"], ["sql", "repr1"]):
+        """Reject corrupt markers before touching an existing database."""
+        for index, values in enumerate(([], [None], ["unknown"], ["sql", "sql"], ["sql", "repr1"])):
             with self.subTest(values=values):
-                filename = os.path.join(self.tempdir.name, f"invalid{len(os.listdir(self.tempdir.name))}.db")
+                filename = os.path.join(self.tempdir.name, f"invalid{index}.db")
                 with sqlite3.connect(filename) as connection:
                     connection.execute("create table constraint_format (constraint_format TEXT)")
                     connection.executemany("insert into constraint_format values (?)", [(v,) for v in values])
@@ -267,6 +270,7 @@ class TestConstraintPersistence(unittest.TestCase):
                     self.assertEqual(handle.read(), before)
 
     def test_legacy_database_and_migration(self):
+        """Read unmarked legacy databases and migrate only in SQL mode."""
         result = self.make_db()
         metric_id = self.add_metric(result, "band = 'r'")
         result.close()
@@ -296,6 +300,7 @@ class TestConstraintPersistence(unittest.TestCase):
         self.make_db()
 
     def test_length_checks_and_current_module_default(self):
+        """Prevent silent truncation and recover with a larger capacity."""
         for mode in ("sql", "repr1"):
             with self.subTest(mode=mode):
                 filename = os.path.join(self.tempdir.name, f"length{mode}.db")
@@ -326,6 +331,7 @@ class TestConstraintPersistence(unittest.TestCase):
         self.assertFalse(hasattr(db, "STRING_LENGTH"))
 
     def test_invalid_configured_format(self):
+        """Invalid configuration must not create a database file."""
         with patch.object(constraints, "CONSTRAINT_FORMAT", "unknown"):
             with self.assertRaisesRegex(ValueError, "Unknown constraint format"):
                 db.ResultsDb(database=self.database)

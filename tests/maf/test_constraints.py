@@ -15,6 +15,7 @@ class TestConstraints(unittest.TestCase):
         self.visits = pd.DataFrame({"band": ["r", "g", "r"], "night": [1, 2, 3]}, index=[4, 5, 6])
 
     def test_exports(self):
+        """Export classes, but keep mutable configuration in its module."""
         for cls in (Constraint, SQLConstraint, PandasConstraint, BandConstraint):
             self.assertIs(getattr(maf, cls.__name__), cls)
         self.assertEqual(constraints.CONSTRAINT_FORMAT, "sql")
@@ -36,6 +37,7 @@ class TestConstraints(unittest.TestCase):
             SQLConstraint("night > 1")._expression = "night > 2"
 
     def test_typed_equality_and_hash(self):
+        """Grouping and persistence distinguish types and backing values."""
         values = [Constraint(), SQLConstraint(), SQLConstraint(""), PandasConstraint(), PandasConstraint("")]
         self.assertEqual(len(set(values)), len(values))
         for value in values + [
@@ -75,29 +77,45 @@ class TestConstraints(unittest.TestCase):
         self.assertEqual(PandasConstraint().pandas_query, "")
         self.assertIsNone(PandasConstraint().sql_where_predicate)
 
-    def test_filtering_and_labels(self):
+    def test_sql_and_pandas_filtering(self):
+        """Equivalent SQL and pandas predicates select the same visits."""
         sql = SQLConstraint('band = "r" AND night > 1')
         pandas = PandasConstraint('band == "r" and night > 1')
         for value in (sql, pandas):
-            self.assertTrue(value.constrained)
-            self.assertEqual(value.expression, value._expression)
-            self.assertEqual(str(value), value.expression)
-            pd.testing.assert_frame_equal(
-                value.apply(self.visits).reset_index(drop=True), self.visits.iloc[[2]].reset_index(drop=True)
-            )
+            with self.subTest(constraint=repr(value)):
+                self.assertTrue(value.constrained)
+                self.assertEqual(str(value), value.expression)
+                pd.testing.assert_frame_equal(
+                    value.apply(self.visits).reset_index(drop=True),
+                    self.visits.iloc[[2]].reset_index(drop=True),
+                )
+        self.assertEqual(sql.expression, 'band = "r" AND night > 1')
+        self.assertEqual(pandas.expression, 'band == "r" and night > 1')
+        for value in (SQLConstraint("night > 10"), PandasConstraint("night > 10")):
+            with self.subTest(constraint=repr(value)):
+                self.assertTrue(value.apply(self.visits).empty)
+
+    def test_default_info_labels(self):
+        """SQL keeps legacy label cleanup; pandas keeps its query text."""
+        sql = SQLConstraint('band = "r" AND night > 1')
+        pandas = PandasConstraint('band == "r" and night > 1')
         self.assertEqual(sql.default_info_label, "r AND night > 1")
         self.assertEqual(SQLConstraint("filter = 'g'").default_info_label, "g")
         self.assertEqual(pandas.default_info_label, pandas.expression)
+
+    def test_pandas_query_scope(self):
+        """Empty query scopes limit lookup, but are not a sandbox."""
+        pandas = PandasConstraint('band == "r" and night > 1')
         with patch.object(pd.DataFrame, "query", return_value=self.visits) as query:
             pandas.apply(self.visits)
             query.assert_called_once_with(pandas.pandas_query, local_dict={}, global_dict={})
+
+    def test_band_filtering(self):
         band = BandConstraint("r")
         self.assertEqual(band.expression, "r")
         self.assertEqual(band.default_info_label, "r")
         self.assertEqual(str(band), 'band == "r"')
         pd.testing.assert_frame_equal(band.apply(self.visits), self.visits.iloc[[0, 2]])
-        for value in (SQLConstraint("night > 10"), PandasConstraint("night > 10")):
-            self.assertTrue(value.apply(self.visits).empty)
 
     def test_band_warnings(self):
         with warnings.catch_warnings(record=True) as caught:
@@ -110,6 +128,8 @@ class TestConstraints(unittest.TestCase):
                 self.assertEqual(BandConstraint(band).expression, band)
 
     def test_custom_subclasses(self):
+        """Find indirect subclasses without double-counting diamonds."""
+
         class CustomConstraint(Constraint):
             @property
             def constrained(self):
@@ -135,6 +155,7 @@ class TestConstraints(unittest.TestCase):
         self.assertEqual(SQLConstraint.from_repr("PandasConstraint()"), PandasConstraint())
 
     def test_quoted_round_trips(self):
+        """Preserve quotes, escapes, and literal-looking expression text."""
         for expression in ('band == "r"', "name == 'O\\'Brien'", "backslash \\ and newline\n", "None", ""):
             for cls in (SQLConstraint, PandasConstraint):
                 with self.subTest(cls=cls, expression=expression):
@@ -148,6 +169,7 @@ class TestConstraints(unittest.TestCase):
             self.assertEqual(Constraint.from_repr(text), expected)
 
     def test_reconstruction_rejects_unsafe_calls(self):
+        """Accept only named constructors with literal arguments."""
         expressions = (
             "SQLConstraint",
             "'SQLConstraint()'",
@@ -179,6 +201,7 @@ class TestConstraints(unittest.TestCase):
             Constraint.from_repr("BandConstraint()")
 
     def test_duplicate_class_names(self):
+        """Reject ambiguous names rather than reconstruct the wrong type."""
         first = type("DuplicateConstraint", (Constraint,), {})
         second = type("DuplicateConstraint", (SQLConstraint,), {})
         try:

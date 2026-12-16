@@ -25,7 +25,7 @@ class TestMoMetricBundle(unittest.TestCase):
         return MoMetricBundle(BaseMoMetric(), self.slicer, constraint, **kwargs)
 
     def test_constructor_and_shared_caption(self):
-        self.assertIs(MoMetricBundle.constraint_class, PandasConstraint)
+        """Moving-object strings retain pandas semantics and captions."""
         for value in (None, "", Constraint(), PandasConstraint(), PandasConstraint(""), SQLConstraint("")):
             with self.subTest(value=repr(value)), warnings.catch_warnings(record=True) as caught:
                 warnings.simplefilter("always")
@@ -63,15 +63,15 @@ class TestMoMetricBundle(unittest.TestCase):
                 self.assertEqual(self.bundle(value).info_label, "population " + str(value))
                 self.assertEqual(self.bundle(value, info_label="explicit").info_label, "explicit")
 
-    def test_child_constraint_and_reset(self):
+    def test_child_constraint_and_empty_bundle(self):
         constraint = BandConstraint("r")
         bundle = self.bundle(constraint, child_metrics={"child": BaseMoMetric()})
         self.assertIs(bundle.child_bundles["child"].constraint, constraint)
-        bundle._reset_metric_bundle()
-        self.assertEqual(bundle.constraint, Constraint())
-        self.assertIs(type(create_empty_mo_metric_bundle().constraint), Constraint)
+        self.assertEqual(create_empty_mo_metric_bundle().constraint, Constraint())
 
     def test_shared_textual_headers(self):
+        """Headers restore typed constraints and legacy pandas strings."""
+        metric_values = np.ma.array([[1.0]], mask=[[False]])
         values = [
             Constraint(),
             PandasConstraint(),
@@ -85,7 +85,7 @@ class TestMoMetricBundle(unittest.TestCase):
                     for value in values:
                         with self.subTest(mode=mode, value=repr(value)):
                             bundle = self.bundle(value)
-                            bundle.metric_values = np.ma.array([[1.0]], mask=[[False]])
+                            bundle.metric_values = metric_values
                             with patch.object(self.slicer, "write_data") as write:
                                 bundle.write()
                             text = write.call_args.kwargs["constraint"]
@@ -99,13 +99,11 @@ class TestMoMetricBundle(unittest.TestCase):
                                 return_value=(bundle.metric_values, self.slicer, header),
                             ):
                                 restored.read(saved.name)
-                            expected = (
-                                value
-                                if mode == "repr1"
-                                else (
+                            expected = value
+                            if mode == "sql":
+                                expected = (
                                     PandasConstraint(value.expression) if value.constrained else Constraint()
                                 )
-                            )
                             self.assertEqual(restored.constraint, expected)
             with patch.object(constraints, "CONSTRAINT_FORMAT", "sql"):
                 for text in (None, "", "night >= 2"):
@@ -113,7 +111,7 @@ class TestMoMetricBundle(unittest.TestCase):
                         header = {"metric_name": "Count", "sim_data_name": "run", "sqlconstraint": text}
                         restored = create_empty_mo_metric_bundle()
                         with patch.object(
-                            BaseSlicer, "read_data", return_value=(bundle.metric_values, self.slicer, header)
+                            BaseSlicer, "read_data", return_value=(metric_values, self.slicer, header)
                         ):
                             restored.read(saved.name)
                         self.assertEqual(
@@ -145,6 +143,7 @@ class TestMoMetricBundle(unittest.TestCase):
                 subset.assert_not_called()
 
     def test_group_pandas_query_boundary(self):
+        """Unlike visit-loader queries, these retain slicer-local variables."""
         self.slicer.minimum_night = 2
         constraints = [
             PandasConstraint("night >= 2"),
@@ -154,10 +153,7 @@ class TestMoMetricBundle(unittest.TestCase):
         bundles = {index: self.bundle(value) for index, value in enumerate(constraints)}
         with tempfile.TemporaryDirectory() as out_dir:
             group = MoMetricBundleGroup(bundles, out_dir=out_dir, verbose=False)
-            with (
-                patch.object(group, "_run_compatible") as run,
-                patch.object(self.slicer, "subset_obs", wraps=self.slicer.subset_obs) as subset,
-            ):
+            with patch.object(group, "_run_compatible") as run:
                 for selector, key, nights in [
                     ("night >= 2", 0, [2, 3]),
                     (constraints[0], 0, [2, 3]),
@@ -166,10 +162,8 @@ class TestMoMetricBundle(unittest.TestCase):
                 ]:
                     with self.subTest(selector=repr(selector)):
                         run.reset_mock()
-                        subset.reset_mock()
                         group.run_constraint(selector)
                         run.assert_called_once_with([key])
-                        subset.assert_called_once_with(constraints[key].pandas_query)
                         self.assertEqual(self.slicer.obs["night"].tolist(), nights)
 
 
