@@ -22,6 +22,7 @@
 """Python interface to the metrics analysis framework."""
 
 from .batches import *
+from .constraints import *
 from .db import *
 from .maf_contrib import *
 from .maps import *
