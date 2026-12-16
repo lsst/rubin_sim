@@ -7,12 +7,14 @@ from copy import deepcopy
 import numpy as np
 import numpy.ma as ma
 
+import rubin_sim.maf.constraints as constraints
 import rubin_sim.maf.maps as maps
 import rubin_sim.maf.metrics as metrics
 import rubin_sim.maf.plots as plots
 import rubin_sim.maf.slicers as slicers
 import rubin_sim.maf.stackers as stackers
 import rubin_sim.maf.utils as utils
+from rubin_sim.maf.constraints import Constraint, SQLConstraint
 from rubin_sim.maf.stackers import ColInfo
 
 
@@ -37,8 +39,8 @@ class MetricBundle:
         The Metric class to run per slice_point
     slicer : `~rubin_sim.maf.slicer`
         The Slicer to apply to the incoming visit data (the observations).
-    constraint : `str` or None, opt
-        A (sql-style) constraint to apply to the visit data, to apply a
+    constraint : `str`, `Constraint` or None, opt
+        A constraint to apply to the visit data (legacy strings use SQL), for a
         broad sub-selection.
     stacker_list : `list` [`~rubin_sim.maf.stacker`], opt
         A list of pre-configured stackers to use to generate additional
@@ -106,6 +108,7 @@ class MetricBundle:
     """
 
     col_info = ColInfo()
+    constraint_class = SQLConstraint
 
     def __init__(
         self,
@@ -132,9 +135,12 @@ class MetricBundle:
             raise ValueError("slicer must be an rubin_sim.maf.slicers object")
         self.slicer = slicer
         # Set the constraint.
-        self.constraint = constraint
-        if self.constraint is None:
-            self.constraint = ""
+        if isinstance(constraint, Constraint):
+            self.constraint = constraint
+        elif constraint is None or len(constraint) == 0:
+            self.constraint = Constraint()
+        else:
+            self.constraint = self.constraint_class(constraint)
         # Set the stacker_list if applicable.
         if stacker_list is not None:
             if isinstance(stacker_list, stackers.BaseStacker):
@@ -207,7 +213,7 @@ class MetricBundle:
         """Reset all properties of MetricBundle."""
         self.metric = None
         self.slicer = None
-        self.constraint = None
+        self.constraint = Constraint()
         self.stacker_list = []
         self.summary_metrics = []
         self.plot_funcs = []
@@ -252,13 +258,7 @@ class MetricBundle:
                 f" (copying {metadata} into info_label). "
             )
             info_label = metadata
-        if info_label is None:
-            self.info_label = self.constraint.replace("=", "").replace("filter", "").replace("'", "")
-            self.info_label = self.info_label.replace("band", "")
-            self.info_label = self.info_label.replace('"', "").replace("  ", " ")
-            self.info_label = self.info_label.strip(" ")
-        else:
-            self.info_label = info_label
+        self.info_label = self.constraint.default_info_label if info_label is None else info_label
 
     def _build_file_root(self):
         """
@@ -449,7 +449,7 @@ class MetricBundle:
         if self.display_dict["caption"] is None:
             if self.metric.comment is None:
                 caption = self.metric.name + " calculated on a %s basis" % (self.slicer.slicer_name)
-                if self.constraint != "" and self.constraint is not None:
+                if self.constraint.constrained:
                     caption += " using a subset of data selected via %s." % (self.constraint)
                 else:
                     caption += "."
@@ -525,12 +525,18 @@ class MetricBundle:
             outfile = self.file_root + "_" + outfile_suffix + ".npz"
         else:
             outfile = self.file_root + ".npz"
+        if constraints.CONSTRAINT_FORMAT == "sql":
+            constraint_text = self.constraint.expression
+        elif constraints.CONSTRAINT_FORMAT == "repr1":
+            constraint_text = repr(self.constraint)
+        else:
+            raise ValueError(f"Unknown constraint format: {constraints.CONSTRAINT_FORMAT!r}")
         self.slicer.write_data(
             os.path.join(out_dir, outfile),
             self.metric_values,
             metric_name=self.metric.name,
             sim_data_name=self.run_name,
-            constraint=self.constraint,
+            constraint=constraint_text,
             info_label=self.info_label + comment,
             display_dict=self.display_dict,
             plot_dict=self.plot_dict,
@@ -589,10 +595,17 @@ class MetricBundle:
                 if "units" in header["plot_dict"]:
                     self.metric.units = header["plot_dict"]["units"]
             self.run_name = header["sim_data_name"]
-            try:
-                self.constraint = header["constraint"]
-            except KeyError:
-                self.constraint = header["sqlconstraint"]
+            if constraints.CONSTRAINT_FORMAT == "sql":
+                constraint_text = header["constraint"] if "constraint" in header else header["sqlconstraint"]
+                self.constraint = (
+                    Constraint()
+                    if constraint_text is None or len(constraint_text) == 0
+                    else self.constraint_class(constraint_text)
+                )
+            elif constraints.CONSTRAINT_FORMAT == "repr1":
+                self.constraint = Constraint.from_repr(header["constraint"])
+            else:
+                raise ValueError(f"Unknown constraint format: {constraints.CONSTRAINT_FORMAT!r}")
             # and then use info_label if it's there instead
             if "info_label" in header:
                 self.info_label = header["info_label"]
@@ -603,7 +616,7 @@ class MetricBundle:
             if "summary_values" in header:
                 self.summary_values = header["summary_values"]
         if self.info_label is None:
-            self._build_metadata()
+            self._build_metadata(None)
         path, head = os.path.split(filename)
         self.file_root = head.replace(".npz", "")
         self.set_plot_funcs(None)

@@ -352,7 +352,7 @@ class PlotHandler:
         constraints = set()
         for m_b in self.m_bundles:
             if m_b.constraint is not None:
-                constraints.add(m_b.constraint)
+                constraints.add(str(m_b.constraint))
         self.constraints = "; ".join(constraints)
 
     def _build_title(self):
@@ -467,8 +467,9 @@ class PlotHandler:
                 if m_b.constraint is not None:
                     # If the filter is part of the sql constraint, we'll
                     #  try to use that first.
-                    if "filter" in m_b.constraint:
-                        vals = m_b.constraint.split('"')
+                    constraint_text = str(m_b.constraint)
+                    if "filter" in constraint_text:
+                        vals = constraint_text.split('"')
                         for v in vals:
                             if len(v) == 1:
                                 # Guess that this is the filter value

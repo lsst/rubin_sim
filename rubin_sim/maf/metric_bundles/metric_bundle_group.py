@@ -12,6 +12,7 @@ import tqdm
 
 import rubin_sim.maf.db as db
 import rubin_sim.maf.utils as utils
+from rubin_sim.maf.constraints import Constraint, SQLConstraint
 from rubin_sim.maf.plots import PlotHandler
 
 from .metric_bundle import MetricBundle, create_empty_metric_bundle
@@ -254,8 +255,10 @@ class MetricBundleGroup:
         This is useful, for the context of running only a specific set
         of metric bundles so that the user can provide `sim_data` directly.
         """
-        if constraint is None:
-            constraint = ""
+        if not isinstance(constraint, Constraint):
+            constraint = (
+                Constraint() if constraint is None or len(constraint) == 0 else SQLConstraint(constraint)
+            )
         self.current_bundle_dict = {}
         for k, b in self.bundle_dict.items():
             if b.constraint == constraint:
@@ -378,8 +381,12 @@ class MetricBundleGroup:
         constraint : `str`
            The constraint for the currently active set of MetricBundles.
         """
+        if not isinstance(constraint, Constraint):
+            constraint = (
+                Constraint() if constraint is None or len(constraint) == 0 else SQLConstraint(constraint)
+            )
         if self.verbose:
-            if constraint == "":
+            if not constraint.constrained:
                 print("Querying table %s with no constraint for columns %s." % (self.db_table, self.db_cols))
             else:
                 print(

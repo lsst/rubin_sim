@@ -12,6 +12,7 @@ import matplotlib.pyplot as plt
 import numpy as np
 import numpy.ma as ma
 
+from rubin_sim.maf.constraints import Constraint, PandasConstraint
 from rubin_sim.maf.metrics import BaseMoMetric, ValueAtHMetric
 from rubin_sim.maf.plots import PlotHandler
 from rubin_sim.maf.slicers import MoObjSlicer
@@ -117,8 +118,8 @@ class MoMetricBundle(MetricBundle):
         The Metric class to run per slice_point
     slicer : `~rubin_sim.maf.slicer`
         The Slicer to apply to the incoming visit data (the observations).
-    constraint : `str` or None, opt
-        A (sql-style) constraint to apply to the visit data, to apply a
+    constraint : `str`, `Constraint` or None, opt
+        A pandas query constraint to apply to the visit data, to apply a
         broad sub-selection.
     stacker_list : `list` [`~rubin_sim.maf.stacker`], opt
         A list of pre-configured stackers to use to generate additional
@@ -173,6 +174,8 @@ class MoMetricBundle(MetricBundle):
     to apply when calculating the metric values.
     """
 
+    constraint_class = PandasConstraint
+
     def __init__(
         self,
         metric,
@@ -190,9 +193,12 @@ class MoMetricBundle(MetricBundle):
     ):
         self.metric = metric
         self.slicer = slicer
-        if constraint == "":
-            constraint = None
-        self.constraint = constraint
+        if isinstance(constraint, Constraint):
+            self.constraint = constraint
+        elif constraint is None or len(constraint) == 0:
+            self.constraint = Constraint()
+        else:
+            self.constraint = self.constraint_class(constraint)
         # Set the stackerlist.
         if stacker_list is not None:
             if isinstance(stacker_list, BaseMoStacker):
@@ -247,7 +253,7 @@ class MoMetricBundle(MetricBundle):
         """Reset all properties of MetricBundle."""
         self.metric = None
         self.slicer = None
-        self.constraint = None
+        self.constraint = Constraint()
         self.stacker_list = [MoMagStacker()]
         self.maps_list = []
         self.summary_metrics = []
@@ -272,8 +278,8 @@ class MoMetricBundle(MetricBundle):
             except AttributeError:
                 self.info_label = "noObs"
             # And modify by constraint.
-            if self.constraint is not None:
-                self.info_label += " " + self.constraint
+            if self.constraint.constrained:
+                self.info_label += " " + str(self.constraint)
         else:
             self.info_label = info_label
 
@@ -487,9 +493,14 @@ class MoMetricBundleGroup:
 
         Parameters
         ----------
-        constraint : `str`
-            SQL-where or pandas constraint for the metricBundles.
+        constraint : `str`, `Constraint` or None
+            Pandas query constraint for the metricBundles.
         """
+        if not isinstance(constraint, Constraint):
+            if constraint is None or len(constraint) == 0:
+                constraint = Constraint()
+            else:
+                constraint = MoMetricBundle.constraint_class(constraint)
         # Find the dict keys of the bundles which match this constraint.
         keys_matching_constraint = []
         for k, b in self.bundle_dict.items():
@@ -499,7 +510,7 @@ class MoMetricBundleGroup:
             return
         # Identify the observations which are relevant for this constraint.
         # This sets slicer.obs (valid for all H values).
-        self.slicer.subset_obs(constraint)
+        self.slicer.subset_obs(constraint.pandas_query if constraint.constrained else None)
         # Identify the sets of these metricBundles can be run at the same time
         # (also have the same stackers).
         compatible_lists = self._find_compatible(keys_matching_constraint)
