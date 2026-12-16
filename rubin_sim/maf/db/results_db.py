@@ -1,3 +1,10 @@
+"""MAF results storage.
+
+Set ``rubin_sim.maf.db.results_db.STRING_LENGTH`` before constructing a
+ResultsDb to configure its fixed-width string capacity (1024 by default).
+Each instance captures this capacity and the constraints module's format.
+"""
+
 __all__ = (
     "MetricRow",
     "DisplayRow",
@@ -14,15 +21,17 @@ import warnings
 from sqlite3 import OperationalError
 
 import numpy as np
-from sqlalchemy import Column, Float, ForeignKey, Integer, String, create_engine
+from sqlalchemy import Column, Float, ForeignKey, Integer, String, create_engine, inspect
 from sqlalchemy.engine import url
 from sqlalchemy.exc import DatabaseError
 from sqlalchemy.orm import backref, declarative_base, relationship, sessionmaker
 from sqlalchemy.sql import text
 
 from rubin_sim import __version__
+from rubin_sim.maf import constraints
 
 rsVersion = __version__
+STRING_LENGTH = 1024
 
 Base = declarative_base()
 
@@ -168,6 +177,10 @@ class ResultsDb:
         """
         Set up the resultsDb database.
         """
+        self.constraint_format = constraints.CONSTRAINT_FORMAT
+        self.slen = STRING_LENGTH
+        if self.constraint_format not in ("sql", "repr1"):
+            raise ValueError(f"Unknown constraint format: {self.constraint_format!r}")
         # We now require results_db to be a sqlite file (for simplicity).
         # Leaving as attribute though.
         self.driver = "sqlite"
@@ -203,18 +216,48 @@ class ResultsDb:
         engine = create_engine(
             db_address, echo=verbose, connect_args={"timeout": timeout}, pool_size=20, max_overflow=50
         )
+        # Validate before any existing database schema or contents are changed.
+        if already_file:
+            try:
+                stored_format = "sql"
+                if inspect(engine).has_table("constraint_format"):
+                    with engine.connect() as connection:
+                        rows = connection.execute(
+                            text("select constraint_format from constraint_format")
+                        ).all()
+                    if len(rows) != 1 or rows[0][0] not in ("sql", "repr1"):
+                        raise ValueError("constraint_format must contain exactly one recognized format")
+                    stored_format = rows[0][0]
+                if stored_format != self.constraint_format:
+                    raise ValueError(
+                        f"Database constraint format {stored_format!r} does not match "
+                        f"configured format {self.constraint_format!r}"
+                    )
+            except Exception:
+                engine.dispose()
+                raise
         self.Session = sessionmaker(bind=engine)
         self.open()
         # Create the tables, if they don't already exist.
         if not already_file:
             try:
                 Base.metadata.create_all(engine)
+                self.session.execute(
+                    text(
+                        "create table constraint_format "
+                        "(constraint_format TEXT NOT NULL CHECK (constraint_format IN ('sql', 'repr1')))"
+                    )
+                )
+                self.session.execute(
+                    text("insert into constraint_format values (:format)"),
+                    {"format": self.constraint_format},
+                )
+                self.session.commit()
             except DatabaseError:
                 raise ValueError(
                     "Cannot create a %s database at %s. Check directory exists."
                     % (self.driver, self.database)
                 )
-        self.slen = 1024
         # Check if we have a database matching this schema
         # (with metric_info_label)
         query = text("select * from metrics limit 1")
@@ -394,6 +437,32 @@ class ResultsDb:
         """
         self.session.close()
 
+    def _serialize_constraint(self, value):
+        if self.constraint_format == "sql":
+            return value.expression if isinstance(value, constraints.Constraint) else value
+        if value is None:
+            value = constraints.Constraint()
+        elif isinstance(value, str):
+            value = constraints.SQLConstraint(value)
+        return repr(value)
+
+    def _check_constraint_length(self, value):
+        if value is not None and len(value) > self.slen:
+            raise ValueError(
+                f"Constraint text has length {len(value)}, exceeding {self.slen}. Set "
+                f"rubin_sim.maf.db.results_db.STRING_LENGTH to at least {len(value)} "
+                "before constructing ResultsDb."
+            )
+
+    def to_constraint(self, constraint_str) -> constraints.Constraint:
+        """Decode constraint text using this instance's captured format."""
+        self._check_constraint_length(constraint_str)
+        if self.constraint_format == "sql":
+            if constraint_str is None or len(constraint_str) == 0:
+                return constraints.Constraint()
+            return constraints.SQLConstraint(constraint_str)
+        return constraints.Constraint.from_repr(constraint_str)
+
     def update_metric(
         self,
         metric_name,
@@ -414,8 +483,9 @@ class ResultsDb:
             Name of the Slicer
         run_name : `str`
             Name of the simulation (run_name, simName, run_name..)
-        sql_constraint : `str`
-            sql_constraint relevant for the metric bundle
+        sql_constraint : `str`, `Constraint` or None
+            Constraint relevant for the metric bundle, serialized in the
+            instance's captured format.
         metric_info_label : `str`
             Information associated with the metric.
             Could be derived from the sql_constraint or could
@@ -431,11 +501,17 @@ class ResultsDb:
         If same metric (same metric_name, slicer_name, run_name,
         sql_constraint, infoLabel) already exists, it does nothing.
         """
+        sql_constraint = self._serialize_constraint(sql_constraint)
+        if sql_constraint is None:
+            sql_constraint = "NULL"
+        if len(sql_constraint) > self.slen:
+            warnings.warn(
+                f"Constraint text has length {len(sql_constraint)}, exceeding ResultsDb.slen={self.slen}. "
+                "Increase rubin_sim.maf.db.results_db.STRING_LENGTH before reading it."
+            )
         self.open()
         if run_name is None:
             run_name = "NULL"
-        if sql_constraint is None:
-            sql_constraint = "NULL"
         if metric_info_label is None:
             metric_info_label = "NULL"
         if metric_datafile is None:
@@ -986,6 +1062,9 @@ class ResultsDb:
                     mInfo += (m.run_name,)
 
                 metricInfo.append(mInfo)
+        self.close()
+        for mInfo in metricInfo:
+            self._check_constraint_length(mInfo[4])
         # Convert to numpy array.
         dtype_list = [
             ("metric_id", int),
@@ -1000,7 +1079,6 @@ class ResultsDb:
             dtype_list += [("run_name", str, self.slen)]
         dtype = np.dtype(dtype_list)
         metricInfo = np.array(metricInfo, dtype)
-        self.close()
         return metricInfo
 
     def get_metric_display_info(self, metric_id=None):
@@ -1043,6 +1121,9 @@ class ResultsDb:
                     d.display_caption,
                 )
                 metricInfo.append(mInfo)
+        self.close()
+        for mInfo in metricInfo:
+            self._check_constraint_length(mInfo[4])
         # Convert to numpy array.
         dtype = np.dtype(
             [
@@ -1060,7 +1141,6 @@ class ResultsDb:
             ]
         )
         metricInfo = np.array(metricInfo, dtype)
-        self.close()
         return metricInfo
 
     def get_run_name(self):
