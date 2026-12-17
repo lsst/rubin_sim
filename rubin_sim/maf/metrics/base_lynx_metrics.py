@@ -124,6 +124,13 @@ class BaseLynxMetric(BaseMetric):
             graph_state=slice_point["lynx_params"],
             **self.lynx_simulate_params,
         )
+
+        # Add the original sample ID to the lightcurve data, so we can
+        # uniquely associate it with the original parameter set.
+        if "_metadata.org_id" in slice_point["lynx_params"]:
+            gs_id = slice_point["lynx_params"]["_metadata.org_id"]
+            lightcurve_data["graphstate_id"] = gs_id
+
         return lightcurve_data
 
 

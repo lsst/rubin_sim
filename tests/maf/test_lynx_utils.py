@@ -150,6 +150,9 @@ class TestLynxSampler(unittest.TestCase):
             iter_state_i = sample["slice_point"]["lynx_params"]
             assert given_state_i == iter_state_i
 
+            # Check that we correctly saved the original ID.
+            assert sample["slice_point"]["lynx_params"]["_metadata.org_id"] == idx
+
     def test_iteration_on_num_samples(self):
         """Test iteration goes through the samples given number."""
         from lightcurvelynx.graph_state import GraphState
@@ -160,9 +163,12 @@ class TestLynxSampler(unittest.TestCase):
 
         # Check that we get the expected number of samples.
         assert len(list(slicer)) == 15
-        for sample in slicer:
+        for idx, sample in enumerate(slicer):
             assert sample["slice_point"]["lynx_model"] is self.model
             assert isinstance(sample["slice_point"]["lynx_params"], GraphState)
+
+            # Check that we correctly saved the original ID.
+            assert sample["slice_point"]["lynx_params"]["_metadata.org_id"] == idx
 
     def test_metric_eval(self):
         """Test a metric that uses LightCurveLynx sampling."""
