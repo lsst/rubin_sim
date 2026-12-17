@@ -71,6 +71,26 @@ class BaseLynxMetric(BaseMetric):
         # Initialize the parent class with the updated keyword arguments.
         super().__init__(*args, **kwargs)
 
+    def get_lynx_passbands(self):
+        """
+        Return the passbands used in the light curve simulation.
+
+        Returns
+        -------
+        passbands : lightcurvelynx.astro_utils.passbands.PassbandGroup
+            The group of passbands that can be used in metric computation
+            to extract filter information.
+        """
+        try:
+            from lightcurvelynx.astro_utils.passbands import PassbandGroup
+        except ImportError:
+            raise ImportError(
+                "LightCurveLynx is needed to run the LynxDetectionMetric. "
+                "It is not installed by default. Install it with "
+                "`pip install lightcurvelynx`."
+            )
+        return PassbandGroup.from_preset("LSST")
+
     def get_lightcurve(self, data_slice, slice_point):
         """
         Get the light curve for the given data slice and slice point. This
