@@ -196,6 +196,14 @@ class TestLynxSampler(unittest.TestCase):
         )
         assert metric.run(self.data, slice_point) == 3
 
+    def test_get_lynx_passbands(self):
+        """Test that we can retrieve the LSST passbands."""
+        from lightcurvelynx.astro_utils.passbands import PassbandGroup
+
+        metric = LynxObsCountMetric(from_results=False)
+        passbands = metric.get_lynx_passbands()
+        assert isinstance(passbands, PassbandGroup)
+
 
 @unittest.skipIf(lightcurvelynx is None, "lightcurvelynx not installed")
 class TestRunLightCurveLynx(unittest.TestCase):
