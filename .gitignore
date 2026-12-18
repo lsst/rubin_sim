@@ -137,4 +137,8 @@ version.py
 
 # vscode files
 .vscode/
+
+# Others
 .DS_Store
+short_example.db
+temp2/resultsDb_sqlite.db
