@@ -2,6 +2,7 @@ from .altaz_batch import *
 from .col_map_dict import *
 from .common import *
 from .ddf_batch import *
+from .fasttransient_batch import *
 from .filterchange_batch import *
 from .glance_batch import *
 from .hourglass_batch import *
